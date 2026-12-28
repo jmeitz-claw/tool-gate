@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tool-gate"
+version = "1.1.0"
+description = "Live runtime stdio MCP proxy, spend/loop circuit breaker, and secret/PII firewall"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Jon Meitz" }]
+keywords = ["ai", "agents", "mcp", "security", "proxy", "firewall", "sarif"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = []
+
+[project.scripts]
+tool-gate = "tool_gate.cli:main"
+tool-gate-proxy = "tool_gate.cli:main_proxy"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["tool_gate*"]

@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "filesystem-guarded": {
+      "command": "tool-gate-proxy",
+      "args": [
+        "--policy",
+        "tool-gate.json",
+        "--agent-id",
+        "claude-code",
+        "--audit-log",
+        ".tool-gate/audit.jsonl",
+        "--",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "."
+      ]
+    }
+  }
+}

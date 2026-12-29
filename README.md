@@ -4,6 +4,8 @@
 
 The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/dgshdi)** for $49, one-time.
 
+Also available as the **[Agent Safety Bundle](https://meitzcraft7.gumroad.com/l/cqzwpx)**: ContextShield, ToolGate, and MCPLock together for $69, one-time ($127 if bought separately).
+
 Python 3.9 or newer. Uses only the Python standard library.
 
 ## Quick start

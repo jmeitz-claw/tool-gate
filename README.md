@@ -1,37 +1,56 @@
-# ToolGate (`tool-gate` v1.1.0)
+# ToolGate (tool-gate)
 
-**Live Runtime Stdio MCP Proxy, Spend/Loop Circuit Breaker, and Secret/PII Firewall.**
+**ToolGate sits between your AI agent and its tools to block actions you disallow, enforce spending limits, and hide secrets in tool output.**
 
-Zero external dependencies. Pure Python 3.9+ standard library. Sits directly in front of any upstream stdio MCP server (Cursor, Claude Code, Codex, local agents) to enforce runtime allowlists, read-only/dry-run modes, dangerous-argument blocks, hard call & USD/token caps, live retry-loop circuit breakers, live secret/PII redaction on tool outputs *before* they enter LLM context, upstream `tools/list` prompt-injection filtering, and tamper-evident SHA-256 hash-chained audit logs.
+The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/dgshdi)** for $49, one-time.
 
-## Quick Start
+Python 3.9 or newer. Uses only the Python standard library.
+
+## Quick start
+
+Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/tool-gate.git && cd tool-gate`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
 
 ```bash
-# Install from wheel or source
 pip install --no-deps .
+tool-gate demo --out-dir .tool-gate/demo
+```
 
+Runs a local demo through the proxy and writes a report and audit log under .tool-gate/demo.
+
+![ToolGate terminal demo](assets/tool-gate-terminal-demo.gif)
+
+## Benchmark at a glance
+
+Replayed 4,979 real tool calls from 120 nvidia/Open-SWE-Traces v2.0 trajectories with 0 false positives. Added a median 0.256 ms overhead over 200 live proxy calls. On a separate labeled suite of 36 runtime cases, all 36 matched the expected result. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
+
+## How ToolGate works
+
+ToolGate sits directly in front of any upstream stdio MCP server (Cursor, Claude Code, Codex, local agents) to enforce runtime allowlists, read-only/dry-run modes, dangerous-argument blocks, hard call & USD/token caps, live retry-loop circuit breakers, live secret/PII redaction on tool outputs *before* they enter LLM context, upstream `tools/list` prompt-injection filtering, and tamper-evident SHA-256 hash-chained audit logs.
+
+## Set up ToolGate for your MCP server
+
+Run `tool-gate init` in your project directory. It writes a starter policy, editor configurations, and a CI workflow. The default policy allows calls unless a rule blocks them, so set an allowlist for your agents before relying on it.
+
+```bash
 # 1. Scaffold starter policy, Cursor/Claude Code MCP configs, and CI workflow
 tool-gate init
 
-# 2. Run the self-contained live stdio proxy demo (spawns real upstream MCP subprocess)
-tool-gate demo --out-dir .tool-gate/demo
-
-# 3. Wrap any upstream stdio MCP server live
+# 2. Wrap any upstream stdio MCP server live
 tool-gate proxy --policy tool-gate.json --agent-id cursor --audit-log .tool-gate/audit.jsonl -- \
   npx -y @modelcontextprotocol/server-filesystem .
 
-# 4. Preview policy impact offline on recorded traces (JSON + PR Markdown + SARIF 2.1.0)
+# 3. Preview policy impact offline on recorded traces (JSON + PR Markdown + SARIF 2.1.0)
 tool-gate replay-audit --policy tool-gate.json --trace traces/ \
   --audit-log .tool-gate/ci-audit.jsonl --out-md .tool-gate/pr.md --out-sarif .tool-gate/out.sarif
 
-# 5. Verify tamper-evident hash-chained audit log
+# 4. Verify tamper-evident hash-chained audit log
 tool-gate audit-verify --log .tool-gate/audit.jsonl
 
-# 6. Validate a policy before rollout (schema, enums, regexes, unknown/typo keys)
+# 5. Validate a policy before rollout (schema, enums, regexes, unknown/typo keys)
 tool-gate policy validate --policy tool-gate.json --agent-id cursor
 tool-gate policy validate --policy tool-gate.json --strict   # unknown keys fail
 
-# 7. Shadow rollout: evaluate and audit every rule, but never block, redact, or filter
+# 6. Shadow rollout: evaluate and audit every rule, but never block, redact, or filter
 tool-gate proxy --policy tool-gate.json --mode observe --audit-log .tool-gate/audit.jsonl -- \
   npx -y @modelcontextprotocol/server-filesystem .
 tool-gate replay-audit --policy tool-gate.json --mode observe --trace traces/
@@ -83,4 +102,29 @@ Audit logs are created `0600`; existing logs with group/other bits are tightened
 
 ## Benchmarks
 
-See [`BENCHMARK_OSS.md`](BENCHMARK_OSS.md) for reproducible benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
+See [`BENCHMARK_OSS.md`](BENCHMARK_OSS.md) for recorded benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
+
+## Related tools
+
+| Tool | What it does |
+| --- | --- |
+| [ContextShield](https://github.com/jmeitz-claw/context-shield) | Remove hidden instructions and secrets from text before an agent reads it. [Store page](https://meitzcraft7.gumroad.com/l/ykcrdj). |
+| [MCPLock](https://github.com/jmeitz-claw/mcp-lock) | Detect changed or suspicious tools used by AI agents. [Store page](https://meitzcraft7.gumroad.com/l/mjtrsw). |
+| [LoopLedger](https://github.com/jmeitz-claw/loop-ledger) | Find repeated work and wasted tokens in agent runs. [Store page](https://meitzcraft7.gumroad.com/l/kjlksu). |
+
+<details>
+<summary>More tools from the same developer</summary>
+
+- [Local-First Hypothesis Swarm](https://github.com/jmeitz-claw/hypothesis-swarm-obsidian): Research ideas locally and save ranked evidence for Obsidian. [Store page](https://meitzcraft7.gumroad.com/l/zsbrgn).
+- [Agent CI Suite v2](https://github.com/jmeitz-claw/agent-ci): Run MCP tool, replay, and loop checks together on each pull request. [Store page](https://meitzcraft7.gumroad.com/l/fbftpk).
+- [EvalDiff](https://github.com/jmeitz-claw/eval-diff): Compare agent behavior before and after a model or prompt change. [Store page](https://meitzcraft7.gumroad.com/l/sazloi).
+- [PerfBisect](https://github.com/jmeitz-claw/perf-bisect): Find the commit that made code slower. [Store page](https://meitzcraft7.gumroad.com/l/twbzdv).
+- [TraceReplay](https://github.com/jmeitz-claw/trace-replay): Replay recorded agent runs offline and compare behavior. [Store page](https://meitzcraft7.gumroad.com/l/pqxldu).
+- [MergeLease](https://github.com/jmeitz-claw/merge-lease): Coordinate parallel coding agents across Git worktrees. [Store page](https://meitzcraft7.gumroad.com/l/kzzui).
+- [SpliceLab](https://github.com/jmeitz-claw/splice-lab): Merge model weights, layers, and LoRA adapters offline. [Store page](https://meitzcraft7.gumroad.com/l/sxjmqq).
+
+</details>
+
+## License
+
+MIT License. You may use, modify, and redistribute ToolGate under the MIT terms in [LICENSE](LICENSE).

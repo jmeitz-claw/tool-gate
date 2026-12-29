@@ -1,5 +1,7 @@
 # ToolGate (tool-gate)
 
+PyPI package name: **tool-gate-cli** (`pip install tool-gate-cli`). The installed command remains `tool-gate`.
+
 **ToolGate sits between your AI agent and its tools to block actions you disallow, enforce spending limits, and hide secrets in tool output.**
 
 The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/dgshdi)** for $49, one-time.
@@ -10,16 +12,28 @@ Python 3.9 or newer. Uses only the Python standard library.
 
 ## Quick start
 
-Run these commands in a cloned copy of this repository (`git clone https://github.com/jmeitz-claw/tool-gate.git && cd tool-gate`) or in the extracted Gumroad download. Requires Python 3.9 or newer.
+Run these commands in any folder. Requires Python 3.9 or newer.
 
 ```bash
-pip install --no-deps .
+pip install tool-gate-cli
 tool-gate demo --out-dir .tool-gate/demo
 ```
 
 Runs a local demo through the proxy and writes a report and audit log under .tool-gate/demo.
 
 ![ToolGate terminal demo](assets/tool-gate-terminal-demo.gif)
+
+## Install from GitHub
+
+Alternatively, install from source:
+
+```bash
+git clone https://github.com/jmeitz-claw/tool-gate.git
+cd tool-gate
+pip install --no-deps .
+```
+
+You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 

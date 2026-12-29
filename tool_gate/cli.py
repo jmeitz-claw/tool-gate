@@ -135,7 +135,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install ToolGate
-        run: pip install --no-deps .
+        run: pip install tool-gate-cli
 
       - name: Replay Recorded Agent Traces Through ToolGate
         if: $__DOLLAR_OPEN__ hashFiles('traces/*.jsonl', 'traces/*.json') != '' }}

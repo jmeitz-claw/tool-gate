@@ -1,32 +1,67 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = [
+    "setuptools>=77.0",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tool-gate"
+name = "tool-gate-cli"
 version = "1.1.0"
 description = "Live runtime stdio MCP proxy, spend/loop circuit breaker, and secret/PII firewall"
-readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
-authors = [{ name = "Jon Meitz" }]
-keywords = ["ai", "agents", "mcp", "security", "proxy", "firewall", "sarif"]
-classifiers = [
-  "Development Status :: 5 - Production/Stable",
-  "Intended Audience :: Developers",
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
+authors = [
+    { name = "Jon Meitz" },
 ]
-dependencies = []
+keywords = [
+    "ai",
+    "agents",
+    "mcp",
+    "security",
+    "proxy",
+    "firewall",
+    "sarif",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security",
+]
+dependencies = [
+]
+license-files = [
+    "LICENSE",
+]
+
+[project.readme]
+file = "README.md"
+content-type = "text/markdown"
 
 [project.scripts]
 tool-gate = "tool_gate.cli:main"
 tool-gate-proxy = "tool_gate.cli:main_proxy"
 
+[project.urls]
+Homepage = "https://github.com/jmeitz-claw/tool-gate"
+Repository = "https://github.com/jmeitz-claw/tool-gate"
+Source = "https://github.com/jmeitz-claw/tool-gate"
+Issues = "https://github.com/jmeitz-claw/tool-gate/issues"
+Changelog = "https://github.com/jmeitz-claw/tool-gate/blob/main/CHANGELOG.md"
+Gumroad = "https://meitzcraft7.gumroad.com/l/dgshdi"
+
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["tool_gate*"]
+where = [
+    ".",
+]
+include = [
+    "tool_gate*",
+]

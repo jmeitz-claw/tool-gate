@@ -9,10 +9,8 @@ import tempfile
 from typing import Any, Dict, List, Optional
 
 from tool_gate import RULES, __version__
-from tool_gate.audit import verify_audit_log
 from tool_gate.policy import PolicyConfig
 from tool_gate.proxy import read_mcp_message, write_mcp_message
-from tool_gate.reports import render_pr_comment, to_sarif, validate_sarif
 
 # Clearly synthetic demo tokens (match real formats for redaction verification)
 DEMO_AWS_KEY = "AKIA" + "IOSFODNN7DEMOKEY"
@@ -308,7 +306,8 @@ def run_demo(out_dir: Optional[str] = None) -> Dict[str, Any]:
             % (proc.returncode, stderr_bytes.decode("utf-8", errors="replace"))
         )
 
-    audit_check = verify_audit_log(audit_path)
+    with open(audit_path, "r", encoding="utf-8") as fh:
+        audit_entries = sum(1 for ln in fh if ln.strip())
     with open(audit_path, "r", encoding="utf-8") as fh:
         audit_raw = fh.read()
 
@@ -320,34 +319,19 @@ def run_demo(out_dir: Optional[str] = None) -> Dict[str, Any]:
     )
 
     report = _report_from_audit_log(
-        audit_path, agent_id="demo-agent", audit_verified=bool(audit_check["valid"])
+        audit_path, agent_id="demo-agent", audit_verified=None
     )
     report["demo_checks"] = {
         "visible_tools": visible_tools,
         "poisoned_tool_filtered": "poisoned_helper" not in visible_tools,
         "raw_secrets_leaked": raw_secrets_leaked,
-        "audit_entries": audit_check["entries"],
-        "audit_valid": audit_check["valid"],
+        "audit_entries": audit_entries,
     }
 
     report_json_path = os.path.join(target_dir, "report.json")
-    pr_md_path = os.path.join(target_dir, "pr-comment.md")
-    sarif_path = os.path.join(target_dir, "tool-gate.sarif")
 
     with open(report_json_path, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-
-    md = render_pr_comment(report)
-    with open(pr_md_path, "w", encoding="utf-8") as fh:
-        fh.write(md)
-
-    sarif = to_sarif(report, artifact_uri="audit.jsonl")
-    sarif_errors = validate_sarif(sarif)
-    if sarif_errors:
-        raise RuntimeError("Demo SARIF validation failed: %s" % sarif_errors)
-    with open(sarif_path, "w", encoding="utf-8") as fh:
-        json.dump(sarif, fh, indent=2, sort_keys=True)
         fh.write("\n")
 
     report["artifacts"] = {
@@ -355,8 +339,6 @@ def run_demo(out_dir: Optional[str] = None) -> Dict[str, Any]:
         "policy": policy_path,
         "audit_log": audit_path,
         "report_json": report_json_path,
-        "pr_comment_md": pr_md_path,
-        "sarif": sarif_path,
     }
     return report
 

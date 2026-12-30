@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0 — 2026-12-30
+
+### Changed
+- **Lite edition.** From 1.3.0 the free release is ToolGate Lite: the live proxy with every runtime rule (`TG001`–`TG008`), including `allowed_roots`, traversal, denied-domain and confusable-domain checks, redaction, circuit breaker and tool-list shield; hash-chained audit log writing; `policy validate`; `init` (starter policy and MCP wrapper configs); and `demo`.
+- **Moved to ToolGate Pro:** `replay-audit`, `audit-verify`, and PR-comment Markdown, SARIF and step-summary output. Pro command names print a one-line note with the Pro link and exit 2. `init` no longer writes `ci-templates/tool-gate.yml`.
+- `demo` still runs the live proxy end to end and writes `report.json`; it no longer verifies the audit chain or writes PR-comment and SARIF artifacts.
+- Version 1.2.0 remains available unchanged on PyPI and GitHub.
+
 ## v1.2.0 — 2026-12-30
 
 Robustness review release. Behavior changed, so read the migration notes.

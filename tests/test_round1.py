@@ -214,14 +214,6 @@ class BatchProxyTests(unittest.TestCase):
 
 
 class SurvivorPinTests(unittest.TestCase):
-    def test_complete_audit_log_is_not_marked_partial(self):
-        from tool_gate.audit import HashChainedAuditLog, verify_audit_log
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "audit.jsonl")
-            HashChainedAuditLog(path).append(method="tools/call", decision="allow", tool_name="read_file")
-            ver = verify_audit_log(path)
-            self.assertTrue(ver["valid"])
-            self.assertFalse(ver["partial_tail_ignored"])
 
     def test_in_memory_audit_starts_at_sequence_zero(self):
         from tool_gate.audit import HashChainedAuditLog
@@ -254,15 +246,6 @@ class SurvivorPinTests(unittest.TestCase):
         self.assertIn("DRY-RUN", reply["result"]["content"][0]["text"])
         self.assertIs(reply["result"]["isError"], False)
 
-    def test_replay_counts_allowed_calls_with_output_once(self):
-        from tool_gate.proxy import replay_events
-        report = replay_events(parse_policy_dict({"deny_tools": ["bash"]}), [
-            {"type": "tools/call", "tool_name": "read_file", "arguments": {"path": "a"}, "output": "ok"},
-            {"type": "tools/call", "tool_name": "bash", "arguments": {"command": "echo hi"}, "output": "x"},
-        ])
-        self.assertEqual(report["summary"]["allow"], 1, report["summary"])
-        self.assertEqual(report["summary"]["block"], 1, report["summary"])
-        self.assertEqual(report["summary"]["total_calls"], 2, report["summary"])
 
 
 class SurvivorPinTests2(unittest.TestCase):

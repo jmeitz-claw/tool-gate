@@ -8,11 +8,9 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 from tool_gate import __version__
-from tool_gate.audit import verify_audit_log
 from tool_gate.demo import run_demo
 from tool_gate.policy import PolicyConfig, load_policy, parse_policy_dict
-from tool_gate.proxy import ToolGateProxy, load_trace_events, replay_events
-from tool_gate.reports import render_pr_comment, to_sarif, validate_sarif
+from tool_gate.proxy import ToolGateProxy
 
 EXIT_OK = 0
 EXIT_VIOLATION = 1
@@ -112,53 +110,6 @@ def _starter_claude_mcp() -> Dict[str, Any]:
     }
 
 
-STARTER_CI_YAML = """name: ToolGate Policy & Audit Gate
-
-on:
-  pull_request:
-    branches: [main, master]
-  push:
-    branches: [main, master]
-
-permissions:
-  contents: read
-  security-events: write
-
-jobs:
-  tool-gate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install ToolGate
-        run: pip install tool-gate-cli
-
-      - name: Replay Recorded Agent Traces Through ToolGate
-        if: $__DOLLAR_OPEN__ hashFiles('traces/*.jsonl', 'traces/*.json') != '' }}
-        run: |
-          tool-gate replay-audit \\
-            --policy tool-gate.json \\
-            --trace traces \\
-            --audit-log .tool-gate/ci-audit.jsonl \\
-            --out-json .tool-gate/report.json \\
-            --out-md .tool-gate/pr-comment.md \\
-            --out-sarif .tool-gate/tool-gate.sarif \\
-            --write-step-summary
-
-      - name: Verify Hash-Chained Audit Log Integrity
-        if: $__DOLLAR_OPEN__ hashFiles('.tool-gate/*.jsonl') != '' }}
-        run: tool-gate audit-verify --log .tool-gate/ci-audit.jsonl
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: $__DOLLAR_OPEN__ always() && hashFiles('.tool-gate/tool-gate.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: .tool-gate/tool-gate.sarif
-""".replace("$__DOLLAR_OPEN__", "$" + "{{")
 
 
 def _cmd_proxy(args: argparse.Namespace) -> int:
@@ -193,52 +144,6 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
     return proxy.run()
 
 
-def _cmd_replay_audit(args: argparse.Namespace) -> int:
-    try:
-        policy = load_policy(args.policy)
-        events = load_trace_events(args.trace)
-    except (FileNotFoundError, ValueError) as exc:
-        sys.stderr.write("error: %s\n" % exc)
-        return EXIT_ERROR
-
-    if args.read_only:
-        policy.read_only = True
-    if args.dry_run:
-        policy.dry_run = True
-    if args.mode:
-        policy.mode = args.mode
-
-    report = replay_events(
-        policy,
-        events,
-        agent_id=args.agent_id,
-        audit_log_path=args.audit_log,
-    )
-    if args.audit_log:
-        ver = verify_audit_log(args.audit_log)
-        report["audit_verified"] = bool(ver["valid"])
-
-    if args.out_json:
-        _write_json(args.out_json, report)
-    if args.out_md or args.write_step_summary:
-        md = render_pr_comment(report)
-        if args.out_md:
-            _write_text(args.out_md, md)
-        if args.write_step_summary:
-            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-            if summary_path:
-                with open(summary_path, "a", encoding="utf-8") as fh:
-                    fh.write(md + "\n")
-    if args.out_sarif:
-        sarif = to_sarif(report, artifact_uri=os.path.basename(args.trace))
-        errs = validate_sarif(sarif)
-        if errs:
-            sys.stderr.write("error: generated SARIF failed validation: %s\n" % errs)
-            return EXIT_ERROR
-        _write_json(args.out_sarif, sarif)
-
-    sys.stdout.write(json.dumps(report["summary"], sort_keys=True) + "\n")
-    return EXIT_OK if report["passed"] else EXIT_VIOLATION
 
 
 KNOWN_POLICY_KEYS = frozenset({
@@ -302,17 +207,6 @@ def _cmd_policy_validate(args: argparse.Namespace) -> int:
     return EXIT_OK if result["valid"] else EXIT_VIOLATION
 
 
-def _cmd_audit_verify(args: argparse.Namespace) -> int:
-    try:
-        res = verify_audit_log(args.log)
-    except (FileNotFoundError, ValueError) as exc:
-        sys.stderr.write("error: %s\n" % exc)
-        return EXIT_ERROR
-
-    if args.out_json:
-        _write_json(args.out_json, res)
-    sys.stdout.write(json.dumps(res, sort_keys=True) + "\n")
-    return EXIT_OK if res["valid"] else EXIT_VIOLATION
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -322,7 +216,6 @@ def _cmd_init(args: argparse.Namespace) -> int:
         (os.path.join(base, "tool-gate.json"), json.dumps(_starter_policy_dict(), indent=2, sort_keys=True) + "\n"),
         (os.path.join(base, "mcp-configs", "cursor.mcp.json"), json.dumps(_starter_cursor_mcp(), indent=2) + "\n"),
         (os.path.join(base, "mcp-configs", "claude-code.mcp.json"), json.dumps(_starter_claude_mcp(), indent=2) + "\n"),
-        (os.path.join(base, "ci-templates", "tool-gate.yml"), STARTER_CI_YAML),
     ]
     written: List[str] = []
     skipped: List[str] = []
@@ -376,23 +269,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_proxy.add_argument("--upstream-framing", choices=("auto", "content-length", "ndjson"), default="auto")
     p_proxy.add_argument("upstream", nargs=argparse.REMAINDER, help="Upstream MCP server command after '--'")
 
-    p_rep = sub.add_parser("replay-audit", help="Simulate ToolGate policy over recorded agent traces")
-    p_rep.add_argument("--policy", required=True, help="Path to tool-gate.json policy file")
-    p_rep.add_argument("--trace", required=True, help="Path to trace .jsonl, .json, or directory")
-    p_rep.add_argument("--agent-id", default="default", help="Agent profile id")
-    p_rep.add_argument("--audit-log", default=None, help="Optional hash-chained JSONL audit log output")
-    p_rep.add_argument("--read-only", action="store_true")
-    p_rep.add_argument("--dry-run", action="store_true")
-    p_rep.add_argument("--mode", choices=("enforce", "observe"), default=None, help="Override policy mode")
-    p_rep.add_argument("--out-json", default=None)
-    p_rep.add_argument("--out-md", default=None)
-    p_rep.add_argument("--out-sarif", default=None)
-    p_rep.add_argument("--write-step-summary", action="store_true")
-
-    p_ver = sub.add_parser("audit-verify", help="Verify hash-chain integrity of a ToolGate audit log")
-    p_ver.add_argument("--log", required=True, help="Path to JSONL audit log")
-    p_ver.add_argument("--out-json", default=None)
-
     p_pol = sub.add_parser("policy", help="Policy utilities")
     pol_sub = p_pol.add_subparsers(dest="policy_command")
     p_val = pol_sub.add_parser("validate", help="Validate a tool-gate.json policy file")
@@ -400,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--agent-id", default=None, help="Validate the effective policy for this agent profile")
     p_val.add_argument("--strict", action="store_true", help="Treat unknown-key warnings as failures")
 
-    p_init = sub.add_parser("init", help="Scaffold tool-gate.json, MCP wrapper configs, and CI workflow")
+    p_init = sub.add_parser("init", help="Scaffold tool-gate.json and MCP wrapper configs")
     p_init.add_argument("--dir", default=".", help="Target directory")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing files")
 
@@ -410,7 +286,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+LITE_PRO_COMMANDS = ("replay-audit", "audit-verify")
+LITE_PRO_URL = "https://meitzcraft7.gumroad.com/l/dgshdi"
+
+
+def _lite_pro_refusal(argv):
+    """Lite: paid commands are names only; explain and exit 2."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in LITE_PRO_COMMANDS:
+        sys.stderr.write("tool-gate: '%s' is part of ToolGate Pro: %s\n" % (args[0], LITE_PRO_URL))
+        return 2
+    return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    refusal = _lite_pro_refusal(argv)
+    if refusal is not None:
+        return refusal
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
@@ -418,10 +310,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_ERROR
     if args.command == "proxy":
         return _cmd_proxy(args)
-    if args.command == "replay-audit":
-        return _cmd_replay_audit(args)
-    if args.command == "audit-verify":
-        return _cmd_audit_verify(args)
     if args.command == "init":
         return _cmd_init(args)
     if args.command == "demo":

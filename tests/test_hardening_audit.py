@@ -4,8 +4,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -13,7 +11,6 @@ import threading
 import unittest
 import urllib.parse
 
-from tool_gate.audit import HashChainedAuditLog, verify_audit_log
 from tool_gate.cli import EXIT_ERROR, EXIT_OK, EXIT_VIOLATION, main as cli_main
 from tool_gate.policy import PolicyConfig, check_arguments, parse_policy_dict
 from tool_gate.proxy import ToolGateEngine
@@ -178,45 +175,8 @@ class TestObserveModeAndPolicyValidation(unittest.TestCase):
             self.assertEqual(cli_main(["policy", "validate", "--policy", typo, "--strict"]), EXIT_VIOLATION)
 
 
-class TestAuditDurability(unittest.TestCase):
-    def test_created_with_0600_and_existing_widened_log_tightened(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "sub", "audit.jsonl")
-            log = HashChainedAuditLog(path)
-            log.append(method="tools/call", decision="allow")
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            os.chmod(path, 0o644)
-            HashChainedAuditLog(path).append(method="tools/call", decision="allow")
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            self.assertTrue(verify_audit_log(path)["valid"])
 
-    def test_concurrent_processes_keep_single_valid_chain(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "audit.jsonl")
-            code = (
-                "import sys; from tool_gate.audit import HashChainedAuditLog; "
-                "l=HashChainedAuditLog(sys.argv[1]); "
-                "[l.append(method='tools/call', decision='allow') for _ in range(40)]"
-            )
-            env = dict(os.environ, PYTHONPATH=ROOT)
-            procs = [subprocess.Popen([sys.executable, "-c", code, path], env=env) for _ in range(4)]
-            for p in procs:
-                self.assertEqual(p.wait(timeout=60), 0)
-            res = verify_audit_log(path)
-            self.assertTrue(res["valid"], res["errors"])
-            self.assertEqual(res["entries"], 160)
 
-    def test_partial_trailing_line_ignored_by_verify(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "audit.jsonl")
-            log = HashChainedAuditLog(path)
-            log.append(method="tools/call", decision="allow")
-            with open(path, "a") as fh:
-                fh.write('{"seq": 1, "partial')
-            res = verify_audit_log(path)
-            self.assertTrue(res["valid"])
-            self.assertTrue(res["partial_tail_ignored"])
-            self.assertEqual(res["entries"], 1)
 
 
 UPSTREAM = r'''
@@ -397,37 +357,7 @@ class TestProxyProtocolFidelity(unittest.TestCase):
                 recs = [json.loads(l) for l in fh if l.strip()]
             self.assertTrue(any(x["decision"] == "observe" and "TG001" in x["rule_ids"] for x in recs))
 
-    def test_request_argument_secrets_never_written_to_audit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            h = ProxyHarness(tmp, "leak")
-            secret = "AKIA" + "IOSFODNN7EXAMPLE"
-            try:
-                h.send(call(1, "login", {"password": "ArgSecret123", "key": secret,
-                                         "dsn": "postgres://u:DsnSecret@h/db"}))
-                r = h.recv()
-                text = r["result"]["content"][0]["text"]
-                self.assertNotIn("TopSecretPw", text)
-                self.assertNotIn("DsnSecret", text)
-                self.assertNotIn("ArgSecret123", text)
-            finally:
-                h.close()
-            with open(h.audit) as fh:
-                blob = fh.read()
-            for leak in (secret, "ArgSecret123", "DsnSecret", "TopSecretPw"):
-                self.assertNotIn(leak, blob)
-            self.assertTrue(verify_audit_log(h.audit)["valid"])
 
-    def test_sigterm_shuts_down_cleanly(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            h = ProxyHarness(tmp, "plain")
-            h.send(call(1))
-            self.assertEqual(h.recv()["id"], 1)
-            h.proc.send_signal(signal.SIGTERM)
-            self.assertEqual(h.proc.wait(timeout=8), 0)
-            h.proc.stdin.close()
-            h.proc.stdout.close()
-            h.proc.stderr.close()
-            self.assertTrue(verify_audit_log(h.audit)["valid"])
 
 
 if __name__ == "__main__":

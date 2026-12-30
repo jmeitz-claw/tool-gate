@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import fnmatch
-import glob
 import signal
 import io
 import json
@@ -1044,139 +1043,7 @@ def _parse_tool_args(raw_args: Any) -> Any:
     return raw_args
 
 
-def load_trace_events(trace_path: str) -> List[Dict[str, Any]]:
-    """Load recorded tool call / tools_list events from JSON, JSONL, or a directory of traces.
-
-    Supports:
-      1. ToolGate replay JSONL: {"type": "tools/call", "tool_name": ..., "arguments": ..., "output": ...}
-         or {"type": "tools/list", "tools": [...]}
-      2. OpenAI / Open-SWE-Traces trajectory JSON: {"messages": [{"role": "assistant", "tool_calls": [...]}, {"role": "tool", ...}]}
-    """
-    if not os.path.exists(trace_path):
-        raise FileNotFoundError("Trace path not found: %s" % trace_path)
-
-    files: List[str] = []
-    if os.path.isdir(trace_path):
-        for p in sorted(glob.glob(os.path.join(trace_path, "*"))):
-            if os.path.isfile(p) and p.endswith((".json", ".jsonl")):
-                if os.path.basename(p).upper() == "MANIFEST.JSON":
-                    continue
-                files.append(p)
-        if not files:
-            raise ValueError("No .json or .jsonl trace files found in directory: %s" % trace_path)
-    else:
-        files = [trace_path]
-
-    events: List[Dict[str, Any]] = []
-    for fpath in files:
-        if fpath.endswith(".jsonl"):
-            with open(fpath, "r", encoding="utf-8") as fh:
-                line_count = 0
-                for line_no, raw_line in enumerate(fh, start=1):
-                    s = raw_line.strip()
-                    if not s:
-                        continue
-                    line_count += 1
-                    try:
-                        obj = json.loads(s)
-                    except json.JSONDecodeError as exc:
-                        raise ValueError("Malformed JSONL at %s:%d: %s" % (fpath, line_no, exc))
-                    if not isinstance(obj, dict):
-                        raise ValueError("Expected JSON object at %s:%d" % (fpath, line_no))
-                    events.extend(_normalize_event_obj(obj))
-                if line_count == 0:
-                    raise ValueError("Empty JSONL trace file: %s" % fpath)
-        else:
-            with open(fpath, "r", encoding="utf-8") as fh:
-                try:
-                    obj = json.load(fh)
-                except json.JSONDecodeError as exc:
-                    raise ValueError("Malformed JSON in %s: %s" % (fpath, exc))
-            if isinstance(obj, list):
-                for item in obj:
-                    if isinstance(item, dict):
-                        events.extend(_normalize_event_obj(item))
-            elif isinstance(obj, dict):
-                events.extend(_normalize_event_obj(obj))
-            else:
-                raise ValueError("Unsupported JSON root in %s" % fpath)
-    return events
 
 
-def _normalize_event_obj(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
-    # Open-SWE-Traces / OpenAI chat trajectory format
-    if isinstance(obj.get("messages"), list):
-        msgs = obj["messages"]
-        tool_outputs: Dict[str, Any] = {}
-        for m in msgs:
-            if isinstance(m, dict) and m.get("role") == "tool" and m.get("tool_call_id"):
-                tool_outputs[str(m["tool_call_id"])] = m.get("content", "")
-        out: List[Dict[str, Any]] = []
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue
-            tcs = m.get("tool_calls")
-            if isinstance(tcs, list):
-                for tc in tcs:
-                    if not isinstance(tc, dict):
-                        continue
-                    fn = tc.get("function") or {}
-                    name = fn.get("name") or tc.get("name")
-                    if not isinstance(name, str) or not name:
-                        continue
-                    args = _parse_tool_args(fn.get("arguments", tc.get("arguments")))
-                    cid = str(tc.get("id") or "")
-                    out.append({
-                        "type": "tools/call",
-                        "tool_name": name,
-                        "arguments": args,
-                        "output": tool_outputs.get(cid, ""),
-                    })
-        return out
-
-    # Explicit tools/list event (or MCPLock lockfile with tools list)
-    ev_type = obj.get("type") or obj.get("method")
-    if ev_type == "tools/list" or (ev_type is None and isinstance(obj.get("tools"), list)):
-        return [{"type": "tools/list", "tools": obj.get("tools") or []}]
-
-    # Generic tools/call event
-    tool_name = obj.get("tool_name") or obj.get("tool") or obj.get("name")
-    if isinstance(tool_name, str) and tool_name:
-        return [{
-            "type": "tools/call",
-            "tool_name": tool_name,
-            "arguments": _parse_tool_args(obj.get("arguments", obj.get("args", {}))),
-            "output": obj.get("output", obj.get("result", "")),
-        }]
-
-    return []
 
 
-def replay_events(
-    policy: PolicyConfig,
-    events: Sequence[Dict[str, Any]],
-    *,
-    agent_id: str = "default",
-    audit_log_path: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Offline dry-run / policy simulation over recorded tool calls & tools/list events."""
-    audit = HashChainedAuditLog(audit_log_path)
-    engine = ToolGateEngine(policy, agent_id=agent_id, audit_log=audit)
-    for ev in events:
-        if ev.get("type") == "tools/list":
-            engine.evaluate_tools_list(ev.get("tools") or [])
-        elif ev.get("type") == "tools/call":
-            tname = str(ev["tool_name"])
-            args = ev.get("arguments") or {}
-            decision, _pre, args_hash, req_tokens, req_cost = (
-                engine.evaluate_tool_call_request(tname, args)
-            )
-            if decision == "allow":
-                engine.evaluate_tool_call_response(
-                    tname,
-                    ev.get("output", ""),
-                    args_hash=args_hash,
-                    req_tokens=req_tokens,
-                    req_cost_usd=req_cost,
-                )
-    return engine.build_report()

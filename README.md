@@ -4,11 +4,27 @@ PyPI package name: **tool-gate-cli** (`pip install tool-gate-cli`). The installe
 
 **ToolGate sits between your AI agent and its tools to block actions you disallow, enforce spending limits, and hide secrets in tool output.**
 
-The full source is available in this repository under the MIT License. A packaged release ZIP is also **[available on Gumroad](https://meitzcraft7.gumroad.com/l/dgshdi)** for a pay-what-you-want price starting at $9 (suggested $19), one-time.
+**ToolGate Lite** is the free edition, available here and on PyPI under the MIT License. **[ToolGate Pro](https://meitzcraft7.gumroad.com/l/dgshdi)** adds offline `replay-audit` on recorded traces, `audit-verify` for the hash-chained audit log, and CI reports (PR-comment Markdown, SARIF, step summaries, CI template). ToolGate Pro is pay-what-you-want, starting at $9 (suggested $19), one-time.
 
 Also available as the **[Agent Safety Bundle](https://meitzcraft7.gumroad.com/l/cqzwpx)**: ContextShield, ToolGate, and MCPLock together for $29, one-time ($37 if bought separately).
 
 Python 3.9 or newer. Uses only the Python standard library.
+
+## Lite and Pro
+
+| Feature | Lite (free, this repository) | Pro ([Gumroad](https://meitzcraft7.gumroad.com/l/dgshdi)) |
+| --- | --- | --- |
+| Live stdio MCP proxy (`proxy`, `tool-gate-proxy`) with every runtime rule `TG001`–`TG008` | Yes | Yes |
+| Allow/deny lists, read-only and dry-run, `enforce` and `observe` modes, per-agent profiles | Yes | Yes |
+| Path traversal and `allowed_roots` checks, denied domains including confusable and IDN lookalikes | Yes | Yes |
+| Secret/PII redaction, circuit breaker, spend and token caps, `tools/list` shield | Yes | Yes |
+| Hash-chained JSONL audit log writing | Yes | Yes |
+| `policy validate`, `init` (starter policy and MCP wrapper configs), `demo` | Yes | Yes |
+| `replay-audit`: simulate a policy over recorded traces | Pro | Yes |
+| `audit-verify`: check audit log hash-chain integrity | Pro | Yes |
+| PR-comment Markdown, SARIF 2.1.0, GitHub step summary, CI template | Pro | Yes |
+
+If you run a Pro-only command, Lite prints a one-line note with the Pro link and exits with code 2. Lite writes the same audit log format as Pro, so logs written by Lite can be checked later with Pro's `audit-verify`.
 
 ## Quick start
 
@@ -21,7 +37,7 @@ tool-gate demo --out-dir .tool-gate/demo
 
 Runs a local demo through the proxy and writes a report and audit log under .tool-gate/demo.
 
-![ToolGate terminal demo](https://raw.githubusercontent.com/jmeitz-claw/tool-gate/main/assets/tool-gate-terminal-demo.gif)
+![ToolGate terminal demo](assets/tool-gate-terminal-demo.gif)
 
 ## Install from GitHub
 
@@ -37,7 +53,7 @@ You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 
-Replayed 4,979 real tool calls from 120 nvidia/Open-SWE-Traces v2.0 trajectories with 0 false positives. Added a median 0.256 ms overhead over 200 live proxy calls. On a separate labeled suite of 36 runtime cases, all 36 matched the expected result. See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/tool-gate/blob/main/BENCHMARK_OSS.md).
+Replayed 4,979 real tool calls from 120 nvidia/Open-SWE-Traces v2.0 trajectories with 0 false positives. Added a median 0.256 ms overhead over 200 live proxy calls. On a separate labeled suite of 36 runtime cases, all 36 matched the expected result. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
 
 ## How ToolGate works
 
@@ -45,31 +61,25 @@ ToolGate sits directly in front of any upstream stdio MCP server (Cursor, Claude
 
 ## Set up ToolGate for your MCP server
 
-Run `tool-gate init` in your project directory. It writes a starter policy, editor configurations, and a CI workflow. The default policy allows calls unless a rule blocks them, so set an allowlist for your agents before relying on it.
+Run `tool-gate init` in your project directory. It writes a starter policy and editor configurations. The default policy allows calls unless a rule blocks them, so set an allowlist for your agents before relying on it.
 
 ```bash
-# 1. Scaffold starter policy, Cursor/Claude Code MCP configs, and CI workflow
+# 1. Scaffold starter policy and Cursor/Claude Code MCP configs
 tool-gate init
 
 # 2. Wrap any upstream stdio MCP server live
 tool-gate proxy --policy tool-gate.json --agent-id cursor --audit-log .tool-gate/audit.jsonl -- \
   npx -y @modelcontextprotocol/server-filesystem .
 
-# 3. Preview policy impact offline on recorded traces (JSON + PR Markdown + SARIF 2.1.0)
-tool-gate replay-audit --policy tool-gate.json --trace traces/ \
-  --audit-log .tool-gate/ci-audit.jsonl --out-md .tool-gate/pr.md --out-sarif .tool-gate/out.sarif
+# 3. Preview policy impact offline on recorded traces, and verify the audit hash chain: ToolGate Pro
 
-# 4. Verify tamper-evident hash-chained audit log
-tool-gate audit-verify --log .tool-gate/audit.jsonl
-
-# 5. Validate a policy before rollout (schema, enums, regexes, unknown/typo keys)
+# 4. Validate a policy before rollout (schema, enums, regexes, unknown/typo keys)
 tool-gate policy validate --policy tool-gate.json --agent-id cursor
 tool-gate policy validate --policy tool-gate.json --strict   # unknown keys fail
 
-# 6. Shadow rollout: evaluate and audit every rule, but never block, redact, or filter
+# 5. Shadow rollout: evaluate and audit every rule, but never block, redact, or filter
 tool-gate proxy --policy tool-gate.json --mode observe --audit-log .tool-gate/audit.jsonl -- \
   npx -y @modelcontextprotocol/server-filesystem .
-tool-gate replay-audit --policy tool-gate.json --mode observe --trace traces/
 ```
 
 ## Safe Rollout: `enforce` vs `observe`
@@ -91,7 +101,7 @@ By default (`"block_response": "tool_error"`) a policy-blocked `tools/call` retu
 
 ## Audit Log Durability
 
-Audit logs are created `0600`; existing logs with group/other bits are tightened to `0600`. Appends take an exclusive `flock`, re-read the tail under the lock, write one complete line with `O_APPEND`, so concurrent ToolGate processes sharing one log keep one valid chain. `audit-verify` takes a shared lock and ignores an unfinished trailing partial line (`partial_tail_ignored`).
+Audit logs are created `0600`; existing logs with group/other bits are tightened to `0600`. Appends take an exclusive `flock`, re-read the tail under the lock, write one complete line with `O_APPEND`, so concurrent ToolGate processes sharing one log keep one valid chain. Checking the chain with `audit-verify` is part of ToolGate Pro.
 
 ## Circuit Breaker and Polling
 
@@ -118,7 +128,7 @@ Audit logs are created `0600`; existing logs with group/other bits are tightened
 
 ## Benchmarks
 
-See [`BENCHMARK_OSS.md`](https://github.com/jmeitz-claw/tool-gate/blob/main/BENCHMARK_OSS.md) for recorded benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
+See [`BENCHMARK_OSS.md`](BENCHMARK_OSS.md) for recorded benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
 
 ## Related tools
 
@@ -143,7 +153,7 @@ See [`BENCHMARK_OSS.md`](https://github.com/jmeitz-claw/tool-gate/blob/main/BENC
 
 ## License
 
-MIT License. You may use, modify, and redistribute ToolGate under the MIT terms in [LICENSE](https://github.com/jmeitz-claw/tool-gate/blob/main/LICENSE).
+MIT License. You may use, modify, and redistribute ToolGate under the MIT terms in [LICENSE](LICENSE).
 
 
 ## Path and Domain Checks (round 2 notes)

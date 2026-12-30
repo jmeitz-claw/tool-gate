@@ -9,19 +9,10 @@ import sys
 import tempfile
 import unittest
 
-from tool_gate import RULES, __version__
-from tool_gate.audit import HashChainedAuditLog, verify_audit_log
-from tool_gate.cli import EXIT_ERROR, EXIT_OK, EXIT_VIOLATION, main as cli_main
-from tool_gate.demo import DEMO_AWS_KEY, DEMO_GH_PAT, run_demo
+from tool_gate.demo import DEMO_AWS_KEY
 from tool_gate.policy import PolicyConfig, parse_policy_dict
-from tool_gate.proxy import (
-    POLICY_BLOCK_CODE,
-    ToolGateEngine,
-    read_mcp_message,
-    write_mcp_message,
-)
+from tool_gate.proxy import ToolGateEngine, read_mcp_message, write_mcp_message
 from tool_gate.redactor import luhn_valid, redact_text
-from tool_gate.reports import PR_COMMENT_MARKER, render_pr_comment, to_sarif, validate_sarif
 
 
 def _write_text(path: str, text: str) -> None:
@@ -29,9 +20,6 @@ def _write_text(path: str, text: str) -> None:
         fh.write(text)
 
 
-def _read_text(path: str) -> str:
-    with open(path, "r", encoding="utf-8") as fh:
-        return fh.read()
 
 
 class TestFramingHardening(unittest.TestCase):
@@ -318,77 +306,10 @@ class TestRuntimeRulesTG001ToTG008(unittest.TestCase):
         self.assertEqual(len(findings_b), 3)
 
 
-class TestHashChainedAuditLog(unittest.TestCase):
-    def test_tamper_detection_edit_delete_reorder_and_no_raw_secrets(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            log_path = os.path.join(tmp, "audit.jsonl")
-            pol = PolicyConfig(redaction_enabled=True)
-            audit = HashChainedAuditLog(log_path)
-            eng = ToolGateEngine(pol, audit_log=audit)
 
-            for idx, out in enumerate([
-                "ok-1",
-                "AWS=" + DEMO_AWS_KEY + " GH=" + DEMO_GH_PAT,
-                "ok-3",
-            ]):
-                dec, _, ah, rt, rc = eng.evaluate_tool_call_request("read_file", {"i": idx})
-                self.assertEqual(dec, "allow")
-                eng.evaluate_tool_call_response("read_file", out, args_hash=ah, req_tokens=rt, req_cost_usd=rc)
-
-            ver = verify_audit_log(log_path)
-            self.assertTrue(ver["valid"])
-            self.assertEqual(ver["entries"], 3)
-
-            raw = _read_text(log_path)
-            self.assertNotIn(DEMO_AWS_KEY, raw)
-            self.assertNotIn(DEMO_GH_PAT, raw)
-
-            lines = [ln for ln in raw.splitlines() if ln.strip()]
-
-            # Single-byte edit
-            edit_path = os.path.join(tmp, "edited.jsonl")
-            edited = list(lines)
-            edited[1] = edited[1].replace('"read_file"', '"read_File"')
-            _write_text(edit_path, "\n".join(edited) + "\n")
-            self.assertFalse(verify_audit_log(edit_path)["valid"])
-            self.assertEqual(cli_main(["audit-verify", "--log", edit_path]), EXIT_VIOLATION)
-
-            # Deleted line
-            del_path = os.path.join(tmp, "deleted.jsonl")
-            _write_text(del_path, "\n".join([lines[0], lines[2]]) + "\n")
-            self.assertFalse(verify_audit_log(del_path)["valid"])
-
-            # Reordered lines
-            reord_path = os.path.join(tmp, "reordered.jsonl")
-            _write_text(reord_path, "\n".join([lines[1], lines[0], lines[2]]) + "\n")
-            self.assertFalse(verify_audit_log(reord_path)["valid"])
-
-    def test_audit_log_resume_across_sessions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            log_path = os.path.join(tmp, "resume.jsonl")
-            a1 = HashChainedAuditLog(log_path)
-            a1.append(method="tools/call", decision="allow", tool_name="t1")
-            a1.append(method="tools/call", decision="block", tool_name="t2", rule_ids=["TG001"])
-
-            a2 = HashChainedAuditLog(log_path)
-            a2.append(method="tools/call", decision="allow", tool_name="t3")
-            ver = verify_audit_log(log_path)
-            self.assertTrue(ver["valid"])
-            self.assertEqual(ver["entries"], 3)
 
 
 class TestEndToEndSubprocessProxy(unittest.TestCase):
-    def test_live_demo_content_length_end_to_end(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            res = run_demo(out_dir=tmp)
-            self.assertTrue(res["demo_checks"]["poisoned_tool_filtered"])
-            self.assertFalse(res["demo_checks"]["raw_secrets_leaked"])
-            self.assertTrue(res["demo_checks"]["audit_valid"])
-            self.assertEqual(res["summary"]["block"], 3)
-            self.assertEqual(res["summary"]["redact"], 1)
-            self.assertEqual(res["summary"]["filter"], 1)
-            sarif = json.loads(_read_text(res["artifacts"]["sarif"]))
-            self.assertEqual(validate_sarif(sarif), [])
 
     def test_live_proxy_ndjson_framing_and_upstream_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -445,64 +366,8 @@ class TestEndToEndSubprocessProxy(unittest.TestCase):
                     proc_crash.stderr.close()
 
 
-class TestCLIAndReports(unittest.TestCase):
-    def test_init_replay_audit_and_malformed_jsonl_exit_2(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(cli_main(["init", "--dir", tmp]), EXIT_OK)
-            pol_path = os.path.join(tmp, "tool-gate.json")
-            self.assertTrue(os.path.exists(pol_path))
 
-            bad_trace = os.path.join(tmp, "bad.jsonl")
-            _write_text(bad_trace, "{not valid json\n")
-            self.assertEqual(
-                cli_main(["replay-audit", "--policy", pol_path, "--trace", bad_trace]),
-                EXIT_ERROR,
-            )
 
-            clean_trace = os.path.join(tmp, "clean.jsonl")
-            _write_text(
-                clean_trace,
-                json.dumps({"tool_name": "read_file", "arguments": {"path": "README.md"}, "output": "hello"}) + "\n",
-            )
-            md_path = os.path.join(tmp, "pr.md")
-            sarif_path = os.path.join(tmp, "out.sarif")
-            audit_path = os.path.join(tmp, "audit.jsonl")
-            rc = cli_main([
-                "replay-audit", "--policy", pol_path, "--trace", clean_trace,
-                "--audit-log", audit_path, "--out-md", md_path, "--out-sarif", sarif_path,
-            ])
-            self.assertEqual(rc, EXIT_OK)
-            self.assertIn(PR_COMMENT_MARKER, _read_text(md_path))
-            self.assertEqual(validate_sarif(json.loads(_read_text(sarif_path))), [])
-            self.assertEqual(cli_main(["audit-verify", "--log", audit_path]), EXIT_OK)
-
-    def test_invalid_policy_regex_returns_exit_2(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bad_pol = os.path.join(tmp, "bad-pol.json")
-            _write_text(bad_pol, json.dumps({"denied_arg_patterns": [{"name": "x", "pattern": "[unclosed"}]}))
-            trace = os.path.join(tmp, "t.jsonl")
-            _write_text(trace, json.dumps({"tool_name": "read", "arguments": {}}) + "\n")
-            self.assertEqual(cli_main(["replay-audit", "--policy", bad_pol, "--trace", trace]), EXIT_ERROR)
-
-    def test_pr_comment_sanitizes_markdown_and_html_injection(self) -> None:
-        report = {
-            "version": __version__,
-            "agent_id": "agent<!--inject-->",
-            "passed": False,
-            "summary": {"total_calls": 1, "block": 1},
-            "findings": [{
-                "rule_id": "TG001",
-                "severity": "high",
-                "action": "block",
-                "tool_name": "evil|tool\n<!--fake-->",
-                "message": "bad | msg\nwith newline",
-            }],
-        }
-        md = render_pr_comment(report)
-        self.assertTrue(md.startswith(PR_COMMENT_MARKER))
-        self.assertEqual(md.count("<!--"), 1)
-        self.assertIn("&lt;!--fake--&gt;", md)
-        self.assertIn("evil\\|tool", md)
 
 
 if __name__ == "__main__":

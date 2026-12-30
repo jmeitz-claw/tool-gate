@@ -21,7 +21,7 @@ tool-gate demo --out-dir .tool-gate/demo
 
 Runs a local demo through the proxy and writes a report and audit log under .tool-gate/demo.
 
-![ToolGate terminal demo](assets/tool-gate-terminal-demo.gif)
+![ToolGate terminal demo](https://raw.githubusercontent.com/jmeitz-claw/tool-gate/main/assets/tool-gate-terminal-demo.gif)
 
 ## Install from GitHub
 
@@ -37,7 +37,7 @@ You can also run `pip install --no-deps .` in the extracted Gumroad download.
 
 ## Benchmark at a glance
 
-Replayed 4,979 real tool calls from 120 nvidia/Open-SWE-Traces v2.0 trajectories with 0 false positives. Added a median 0.256 ms overhead over 200 live proxy calls. On a separate labeled suite of 36 runtime cases, all 36 matched the expected result. See [BENCHMARK_OSS.md](BENCHMARK_OSS.md).
+Replayed 4,979 real tool calls from 120 nvidia/Open-SWE-Traces v2.0 trajectories with 0 false positives. Added a median 0.256 ms overhead over 200 live proxy calls. On a separate labeled suite of 36 runtime cases, all 36 matched the expected result. See [BENCHMARK_OSS.md](https://github.com/jmeitz-claw/tool-gate/blob/main/BENCHMARK_OSS.md).
 
 ## How ToolGate works
 
@@ -118,7 +118,7 @@ Audit logs are created `0600`; existing logs with group/other bits are tightened
 
 ## Benchmarks
 
-See [`BENCHMARK_OSS.md`](BENCHMARK_OSS.md) for recorded benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
+See [`BENCHMARK_OSS.md`](https://github.com/jmeitz-claw/tool-gate/blob/main/BENCHMARK_OSS.md) for recorded benchmarks against 7 official `modelcontextprotocol/servers` v2.10.0 schemas, 120 real `nvidia/Open-SWE-Traces` v2.0 trajectories (4,979 calls), live subprocess stdio proxy latency, and the 36-case labeled threat suite.
 
 ## Related tools
 
@@ -143,4 +143,17 @@ See [`BENCHMARK_OSS.md`](BENCHMARK_OSS.md) for recorded benchmarks against 7 off
 
 ## License
 
-MIT License. You may use, modify, and redistribute ToolGate under the MIT terms in [LICENSE](LICENSE).
+MIT License. You may use, modify, and redistribute ToolGate under the MIT terms in [LICENSE](https://github.com/jmeitz-claw/tool-gate/blob/main/LICENSE).
+
+
+## Path and Domain Checks (round 2 notes)
+
+- Command paths: a bare `..` word is no longer blocked on its own. With `allowed_roots`, ToolGate simulates the working directory, starting at the first allowed root and following `cd`. It blocks only when a later command runs outside every root or names a path that resolves outside them. So `cd ..` and `echo ..` are allowed, while `cd .. && cat etc/hosts` is blocked. `cd sub && cat ../ok.txt` stays allowed because it resolves back inside the root. Without `allowed_roots`, any `..` segment other than a bare `..` word is blocked, and `cd ..` followed by a later relative read cannot be judged, so configure `allowed_roots`.
+- Glob traversal: path segments such as `..?/`, `.*/`, and `..*/` are treated as `..`.
+- Environment-variable indirection: variables assigned earlier in the same command are substituted before checking, so `P=../..; cat $P/etc` is blocked. Limit: a variable that comes from the surrounding environment, and is not assigned in the command, cannot be resolved by ToolGate.
+- Denied domains: hosts are also compared after IDNA/punycode decoding and a confusables skeleton, so lookalikes such as Cyrillic `pаstebin.com` are blocked with a distinct `confusable_domain` finding. Policy booleans accept JSON true/false and the strings true/false/yes/no, and reject other values.
+
+## Migrating to 1.2.0
+
+- **Strict booleans:** boolean policy fields (`read_only`, `dry_run`, `block_path_traversal`, `circuit_breaker.enabled`, `redaction.enabled`, `redaction.redact_pii`, `redaction.annotate`, `tool_list_shield.enabled`) accept JSON `true`/`false` and the strings `true`/`false`/`yes`/`no`. Anything else is rejected with an error naming the field. Previously the string `"false"` was treated as true.
+- **`allowed_roots`:** shell commands are resolved against the first allowed root, following `cd`. Configure `allowed_roots` so `cd ..` followed by a later relative read can be judged. After the working directory leaves the root, only pure builtins (`echo`, `printf`, `true`, `false`, `pwd`, `cd`) may run.

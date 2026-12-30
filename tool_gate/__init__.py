@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Dict
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 RULES: Dict[str, Dict[str, str]] = {
     "TG001": {

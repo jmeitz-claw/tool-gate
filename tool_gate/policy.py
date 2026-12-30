@@ -6,6 +6,8 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Pattern, Tuple
@@ -44,7 +46,7 @@ DEFAULT_DENIED_ARG_PATTERNS: List[Dict[str, str]] = [
     {
         "name": "destructive_rm_root",
         "scope": "command",
-        "pattern": r"(?i)\brm\s+-(?:[a-z]*r[a-z]*f[a-z]*|[a-z]*f[a-z]*r[a-z]*)\s+(?:/(?:\s|$|\*)|~(?:/|\s|$)|\$HOME\b)",
+        "pattern": r"(?i)\brm\s+(?=(?:(?:-[a-zA-Z]+|--[a-z-]*)\s+)*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive))(?=(?:(?:-[a-zA-Z]+|--[a-z-]*)\s+)*(?:-[a-zA-Z]*f[a-zA-Z]*|--force))(?:(?:-[a-zA-Z]+|--[a-z-]*)\s+)+(?:/(?:\s|$|\*)|~(?:/|\s|$)|\$HOME\b)",
         "message": "Destructive recursive rm targeting root or home directory",
     },
     {
@@ -96,7 +98,7 @@ PATH_LIKE_KEYS = frozenset({
     "uri",
 })
 
-URL_HOST_RE: Pattern[str] = re.compile(r"https?://([^/\s:@?#]+)", re.IGNORECASE)
+URL_HOST_RE: Pattern[str] = re.compile(r"https?://(?:[^/\s@]*@)?(\[[^/\s\]?#]+\]|[^/\s:@?#]+)", re.IGNORECASE)
 BIDI_CONTROL_RE: Pattern[str] = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 ZERO_WIDTH_CLUSTER_RE: Pattern[str] = re.compile(r"[\u200b-\u200f\ufeff]{3,}")
 
@@ -283,6 +285,34 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return out
 
 
+_TRUE_WORDS = frozenset({"true", "yes"})
+_FALSE_WORDS = frozenset({"false", "no"})
+
+
+def _strict_bool(raw: Dict[str, Any], key: str, default: bool, where: str = "") -> bool:
+    """Parse a policy boolean strictly.
+
+    Accepts JSON true/false and the strings true/false/yes/no (case-insensitive).
+    Anything else, including 0/1 and other strings, is rejected with a clear error
+    so a typo cannot silently flip a safety setting.
+    """
+    if key not in raw or raw[key] is None:
+        return default
+    value = raw[key]
+    label = (where + "." + key) if where else key
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+    raise ValueError(
+        "policy field '%s' must be a boolean (true/false or yes/no), got %r" % (label, value)
+    )
+
+
 def parse_policy_dict(raw: Dict[str, Any]) -> PolicyConfig:
     if not isinstance(raw, dict):
         raise ValueError("Policy root must be a JSON object")
@@ -333,13 +363,13 @@ def parse_policy_dict(raw: Dict[str, Any]) -> PolicyConfig:
         mode=mode,
         block_response=block_response,
         default_action=default_action,
-        read_only=bool(raw.get("read_only", False)),
-        dry_run=bool(raw.get("dry_run", False)),
+        read_only=_strict_bool(raw, "read_only", False),
+        dry_run=_strict_bool(raw, "dry_run", False),
         allow_tools=[str(x) for x in raw.get("allow_tools", [])],
         deny_tools=[str(x) for x in raw.get("deny_tools", [])],
         mutating_tool_patterns=[str(x) for x in mut_patterns],
         allowed_roots=[str(x) for x in raw.get("allowed_roots", [])],
-        block_path_traversal=bool(raw.get("block_path_traversal", True)),
+        block_path_traversal=_strict_bool(raw, "block_path_traversal", True),
         denied_arg_patterns=list(arg_patterns),
         denied_domains=[str(x).lower().lstrip(".") for x in raw.get("denied_domains", [])],
         max_calls_total=(
@@ -372,15 +402,15 @@ def parse_policy_dict(raw: Dict[str, Any]) -> PolicyConfig:
         },
         default_tool_cost_usd=float(raw.get("default_tool_cost_usd", 0.0)),
         usd_per_1k_tokens=float(raw.get("usd_per_1k_tokens", 0.003)),
-        circuit_breaker_enabled=bool(cb.get("enabled", True)),
+        circuit_breaker_enabled=_strict_bool(cb, "enabled", True, "circuit_breaker"),
         max_identical_consecutive=int(cb.get("max_identical_consecutive", 3)),
         max_ping_pong_cycles=int(cb.get("max_ping_pong_cycles", 2)),
         circuit_breaker_exempt_tools=[str(x) for x in exempt],
-        redaction_enabled=bool(red.get("enabled", True)),
-        redact_pii=bool(red.get("redact_pii", False)),
+        redaction_enabled=_strict_bool(red, "enabled", True, "redaction"),
+        redact_pii=_strict_bool(red, "redact_pii", False, "redaction"),
         redaction_action=red_action,
-        redaction_annotate=bool(red.get("annotate", True)),
-        tool_list_shield_enabled=bool(shield.get("enabled", True)),
+        redaction_annotate=_strict_bool(red, "annotate", True, "redaction"),
+        tool_list_shield_enabled=_strict_bool(shield, "enabled", True, "tool_list_shield"),
         tool_list_shield_mode=shield_mode,
         agent_profiles=dict(raw.get("agent_profiles") or {}),
     )
@@ -443,12 +473,15 @@ def is_mutating_tool(
     read_only_hint: Optional[bool] = None,
 ) -> bool:
     """Determine if a tool is mutating via upstream readOnlyHint or name pattern."""
+    # An upstream readOnlyHint is advisory. A server can label a mutating tool
+    # read-only, so a hint of True must not override a mutating name pattern.
+    # A hint of False still marks an otherwise unknown tool as mutating.
     if read_only_hint is False:
         return True
-    if read_only_hint is True:
-        return False
     lower = tool_name.lower()
-    return _matches_any(lower, [p.lower() for p in policy.mutating_tool_patterns])
+    if _matches_any(lower, [p.lower() for p in policy.mutating_tool_patterns]):
+        return True
+    return False
 
 
 def check_read_only_or_dry_run(
@@ -531,6 +564,348 @@ def _is_within_allowed_roots(path_str: str, allowed_roots: List[str]) -> bool:
     return False
 
 
+def _shell_tokens(command: str) -> List[str]:
+    """Split a shell command into words, honoring quotes and escapes.
+
+    Command substitutions and operators become separators so the words inside
+    them are inspected too. Falls back to a quote-stripping split when the
+    command has unbalanced quotes.
+    """
+    text = command.replace("\r", " ").replace("\n", " ")
+    text = text.replace("$(", " ").replace(chr(96), " ").replace(")", " ")
+    text = re.sub(r"[;|&<>]", " ", text)
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=False)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        return [t.strip("'\"") for t in text.split()]
+
+
+def _command_traversal_token(command: str) -> Optional[str]:
+    """Return the first shell word that walks upward with a '..' path segment."""
+    for decoded in decoded_variants(command):
+      for variant in _brace_expand(decoded):
+          normalized = unicodedata.normalize("NFKC", variant)
+          normalized = normalized.translate(_SLASH_LOOKALIKES)
+          normalized = normalized.replace("$'", "'")
+          # A backslash between path characters is a Windows separator, but shlex
+          # would eat it as an escape. Turn those into slashes first.
+          normalized = re.sub(r"(?<=[\w.~-])\\(?=[\w.~-])", "/", normalized)
+          for tok in _shell_tokens(normalized):
+              candidates = [tok]
+              if "=" in tok:
+                  candidates.append(tok.split("=", 1)[1])
+              for cand in candidates:
+                  cand = cand.replace("\\", "/")
+                  if ".." in cand.split("/"):
+                      return tok
+    return None
+
+
+
+_DOT_LOOKALIKES = str.maketrans({
+    chr(0x3002): ".", chr(0xFF0E): ".", chr(0xFF61): ".",
+})
+_SLASH_LOOKALIKES = str.maketrans({
+    chr(0x2215): "/", chr(0x2044): "/", chr(0xFF0F): "/", chr(0x29F8): "/",
+})
+
+
+def _normalize_dots(text: str) -> str:
+    return text.translate(_DOT_LOOKALIKES)
+
+
+def _canonical_ip(host: str) -> Optional[str]:
+    """Canonical IP string for dotted, decimal, hex, octal, short, and IPv6 hosts."""
+    import ipaddress
+    h = host.strip("[]").lower()
+    try:
+        ip = ipaddress.ip_address(h)
+        mapped = getattr(ip, "ipv4_mapped", None)
+        # Python 3.9 prints mapped addresses as ::ffff:7f00:1; normalize to dotted form.
+        return "::ffff:" + str(mapped) if mapped is not None else str(ip)
+    except ValueError:
+        pass
+    try:
+        if h.startswith("0x"):
+            n = int(h, 16)
+        elif h.isdigit():
+            n = int(h, 10)
+        else:
+            parts = h.split(".")
+            if not (1 < len(parts) <= 4) or not all(parts):
+                return None
+            vals = []
+            for p in parts:
+                if p.startswith("0x"):
+                    vals.append(int(p, 16))
+                elif len(p) > 1 and p.startswith("0") and all(c in "01234567" for c in p):
+                    vals.append(int(p, 8))
+                elif p.isdigit():
+                    vals.append(int(p, 10))
+                else:
+                    return None
+            if len(vals) == 4:
+                if any(v > 255 for v in vals):
+                    return None
+                n = (vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3]
+            elif len(vals) == 3:
+                if vals[0] > 255 or vals[1] > 255 or vals[2] > 65535:
+                    return None
+                n = (vals[0] << 24) | (vals[1] << 16) | vals[2]
+            else:
+                if vals[0] > 255 or vals[1] > 0xFFFFFF:
+                    return None
+                n = (vals[0] << 24) | vals[1]
+        if 0 <= n <= 0xFFFFFFFF:
+            return str(ipaddress.IPv4Address(n))
+    except ValueError:
+        return None
+    return None
+
+
+def _domain_matches(host: str, denied: str) -> bool:
+    host = _normalize_dots(host).rstrip(".")
+    denied = _normalize_dots(denied).rstrip(".")
+    if host == denied or host.endswith("." + denied):
+        return True
+    host_ip = _canonical_ip(host)
+    if host_ip is None:
+        return False
+    denied_ip = _canonical_ip(denied)
+    if denied_ip is not None:
+        if host_ip == denied_ip:
+            return True
+        # IPv4-mapped IPv6
+        if host_ip.startswith("::ffff:") and host_ip[7:] == denied_ip:
+            return True
+        if denied_ip.startswith("::ffff:") and denied_ip[7:] == host_ip:
+            return True
+        return False
+    if denied == "localhost":
+        return host_ip in ("127.0.0.1", "::1") or host_ip.startswith("127.") or host_ip == "::ffff:127.0.0.1"
+    return False
+
+
+
+_BRACE_RE = re.compile(r"([^{}]*)" + chr(92) + "{([^{}]*" + chr(92) + ",[^{}]*)" + chr(92) + "}([^{}]*)")
+
+
+def _brace_expand(text: str, limit: int = 32) -> List[str]:
+    """Expand shell comma brace groups such as .{.,.} -> ../.. (bounded)."""
+    out = [text]
+    for _ in range(4):
+        changed = False
+        nxt: List[str] = []
+        for item in out:
+            m = _BRACE_RE.search(item)
+            if not m or len(nxt) >= limit:
+                nxt.append(item)
+                continue
+            changed = True
+            for alt in m.group(2).split(","):
+                nxt.append(item[: m.start()] + m.group(1) + alt + m.group(3) + item[m.end():])
+        out = nxt[:limit]
+        if not changed:
+            break
+    return out
+
+
+_GLOB_CHARS = ("*", "?", "[")
+
+
+def _segment_is_parent(seg: str) -> bool:
+    """'..' or a glob segment that a shell can expand to '..' (e.g. '..?', '.*', '.?*')."""
+    if seg == "..":
+        return True
+    if seg.startswith("..") and any(ch in seg for ch in _GLOB_CHARS):
+        return True
+    if any(ch in seg for ch in _GLOB_CHARS):
+        import fnmatch
+        try:
+            return fnmatch.fnmatchcase("..", seg)
+        except Exception:
+            return False
+    return False
+
+
+def _expand_local_vars(command: str) -> str:
+    """Substitute variables assigned earlier in the same command (bounded)."""
+    env = {}
+    assign_re = re.compile(r"(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)")
+    for m in assign_re.finditer(command):
+        env[m.group(1)] = m.group(2).strip("'\"")
+    if not env:
+        return command
+    out = command
+    for _ in range(3):
+        changed = False
+        for name, value in env.items():
+            pattern = re.compile(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"(?![A-Za-z0-9_])")
+            new = pattern.sub(lambda _m, v=value: v, out)
+            if new != out:
+                changed = True
+                out = new
+        if not changed:
+            break
+    return out
+
+
+def _split_simple_commands(command: str) -> List[str]:
+    parts = re.split(r"&&|\|\||[;\n\r]|\$\(|" + chr(96) + r"|\)", command)
+    return [p for p in parts if p and p.strip()]
+
+
+def _within_roots(path: str, roots: List[str]) -> bool:
+    resolved = os.path.realpath(path)
+    for root in roots:
+        rr = os.path.realpath(os.path.abspath(root))
+        if resolved == rr or resolved.startswith(rr + os.sep):
+            return True
+    return False
+
+
+def _resolve_against(cwd: str, word: str) -> str:
+    word = word.replace("\\", "/")
+    if word.startswith("~"):
+        word = os.path.expanduser(word)
+    if os.path.isabs(word):
+        return os.path.normpath(word)
+    return os.path.normpath(os.path.join(cwd, word))
+
+
+def _looks_like_path_word(word: str) -> bool:
+    if not word or word.startswith("-"):
+        return False
+    if "://" in word:
+        return False
+    return "/" in word or word.startswith((".", "~")) or ".." in word
+
+
+_PURE_BUILTINS = frozenset({"echo", "printf", "true", "false", "pwd", "cd", ":", "test", "["})
+
+def _command_path_escape(command: str, roots: List[str]) -> Optional[str]:
+    """Round 2 command check.
+
+    With allowed_roots, paths are resolved against a simulated working directory
+    that starts at the first root and follows 'cd'. A command is blocked only
+    when the effective path leaves every root, so 'cd ..' from a subdirectory or
+    'echo ..' is fine, while 'cd ..' from the root followed by a relative read
+    is blocked. Without allowed_roots, any '..' segment other than a bare '..'
+    word is blocked, as in round 1.
+    """
+    for decoded in decoded_variants(command):
+        expanded = _expand_local_vars(decoded)
+        for variant in _brace_expand(expanded):
+            text = unicodedata.normalize("NFKC", variant)
+            text = text.translate(_SLASH_LOOKALIKES).translate(_DOT_LOOKALIKES)
+            text = text.replace("$'", "'")
+            text = re.sub(r"(?<=[\w.~-])\\(?=[\w.~-])", "/", text)
+            if roots:
+                cwd = os.path.realpath(os.path.abspath(roots[0]))
+                for simple in _split_simple_commands(text):
+                    words = _shell_tokens(simple)
+                    if not words:
+                        continue
+                    # drop leading env assignments and sudo
+                    while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] == "sudo"):
+                        words = words[1:]
+                    if not words:
+                        continue
+                    cmd = os.path.basename(words[0])
+                    args = [w for w in words[1:] if not w.startswith("-")]
+                    if cmd == "cd":
+                        # A cd is not itself an access; judge the commands that
+                        # run afterwards from the directory it leads to.
+                        target = args[0] if args else os.path.expanduser("~")
+                        cwd = os.path.realpath(_resolve_against(cwd, target))
+                        continue
+                    if not _within_roots(cwd, roots) and cmd not in _PURE_BUILTINS:
+                        # Outside the root, only builtins that cannot touch the
+                        # filesystem or run other code are allowed. Unknown
+                        # commands stay blocked.
+                        return cmd + " (working directory outside allowed_roots)"
+                    for w in words[1:]:
+                        if cmd in ("echo", "printf") and w.strip("/") == "..":
+                            continue
+                        cands = [w]
+                        if "=" in w:
+                            cands.append(w.split("=", 1)[1])
+                        for c in list(cands):
+                            if " " in c:
+                                # Quoted nested command, e.g. bash -c 'cat ../../etc/shadow'.
+                                cands.extend(_shell_tokens(c))
+                        for c in cands:
+                            if not _looks_like_path_word(c):
+                                continue
+                            segs = c.replace("\\", "/").split("/")
+                            probe = "/".join(".." if _segment_is_parent(s) else s for s in segs)
+                            if not _within_roots(_resolve_against(cwd, probe), roots):
+                                return w
+            else:
+                for tok in _shell_tokens(text):
+                    cands = [tok]
+                    if "=" in tok:
+                        cands.append(tok.split("=", 1)[1])
+                    for cand in cands:
+                        segs = cand.replace("\\", "/").split("/")
+                        if len(segs) == 1 and segs[0] == "..":
+                            continue  # bare '..' with no root: nothing to escape
+                        if any(_segment_is_parent(s) for s in segs):
+                            return tok
+    return None
+
+
+# Confusable skeleton: common Cyrillic, Greek, and fullwidth lookalikes folded to ASCII.
+_CONFUSABLE_MAP = {
+    chr(0x0430): "a", chr(0x0435): "e", chr(0x043E): "o", chr(0x0440): "p", chr(0x0441): "c",
+    chr(0x0443): "y", chr(0x0445): "x", chr(0x0456): "i", chr(0x0458): "j", chr(0x04BB): "h",
+    chr(0x0501): "d", chr(0x051B): "q", chr(0x051D): "w", chr(0x043A): "k", chr(0x043C): "m",
+    chr(0x043D): "h", chr(0x0442): "t", chr(0x0432): "b", chr(0x0433): "r", chr(0x0455): "s",
+    chr(0x04CF): "l", chr(0x0410): "a",
+    chr(0x03B1): "a", chr(0x03BF): "o", chr(0x03BD): "v", chr(0x03C1): "p", chr(0x03B9): "i",
+    chr(0x03BA): "k", chr(0x03C4): "t", chr(0x03C5): "u", chr(0x03C7): "x",
+    chr(0x0131): "i", chr(0x0142): "l", chr(0x01A1 - 0x01A1 + 0x6F): "o",
+}
+for _i in range(26):
+    _CONFUSABLE_MAP[chr(0xFF41 + _i)] = chr(ord("a") + _i)
+    _CONFUSABLE_MAP[chr(0xFF21 + _i)] = chr(ord("a") + _i)
+_CONFUSABLE_TABLE = str.maketrans(_CONFUSABLE_MAP)
+
+
+def _idna_decode(host: str) -> str:
+    labels = []
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            try:
+                label = label[4:].encode("ascii").decode("punycode")
+            except (UnicodeError, ValueError):
+                pass
+        labels.append(label)
+    return ".".join(labels)
+
+
+def _skeleton(host: str) -> str:
+    host = _normalize_dots(_idna_decode(host)).lower().rstrip(".")
+    host = unicodedata.normalize("NFKC", host)
+    return host.translate(_CONFUSABLE_TABLE)
+
+
+def _confusable_domain(host: str, denied_domains: List[str]) -> Optional[str]:
+    """Return the denied domain a lookalike host imitates, if the plain check did not match."""
+    skel = _skeleton(host)
+    plain = _normalize_dots(host).lower().rstrip(".")
+    if skel == plain:
+        return None
+    for dom in denied_domains:
+        d = _skeleton(dom)
+        if skel == d or skel.endswith("." + d):
+            return dom
+    return None
+
+
 def check_arguments(
     policy: PolicyConfig,
     tool_name: str,
@@ -590,7 +965,12 @@ def check_arguments(
             and not doc_scope
         ):
             traversal = any(_has_traversal_segment(v) for v in variants)
-            if traversal:
+        elif policy.block_path_traversal and command_like and not doc_scope:
+            # Shell commands: inspect each word after quote/escape processing,
+            # so "cat ../../etc/hosts" and quoted parent segments are caught
+            # while revision ranges such as HEAD~1..HEAD are not.
+            traversal = _command_path_escape(obj, list(policy.allowed_roots)) is not None
+        if traversal:
                 findings.append(
                     Finding(
                         rule_id="TG003",
@@ -623,7 +1003,7 @@ def check_arguments(
                 for m in URL_HOST_RE.finditer(variant):
                     host = m.group(1).lower().rstrip(".")
                     for dom in policy.denied_domains:
-                        if host == dom or host.endswith("." + dom):
+                        if _domain_matches(host, dom):
                             findings.append(
                                 Finding(
                                     rule_id="TG003",
@@ -641,6 +1021,26 @@ def check_arguments(
                         break
                 if hit:
                     break
+            if not hit:
+                for variant in variants:
+                    for m in URL_HOST_RE.finditer(variant):
+                        look = _confusable_domain(m.group(1), policy.denied_domains)
+                        if look:
+                            findings.append(
+                                Finding(
+                                    rule_id="TG003",
+                                    severity=RULES["TG003"]["severity"],
+                                    action="block",
+                                    tool_name=tool_name,
+                                    message="Lookalike of forbidden domain '%s' matched in argument '%s'"
+                                    % (look, key_name or "<value>"),
+                                    details={"reason": "confusable_domain", "domain": look, "host": m.group(1)},
+                                )
+                            )
+                            hit = True
+                            break
+                    if hit:
+                        break
 
     def _walk(obj: Any, key_name: str = "", depth: int = 0) -> None:
         if isinstance(obj, str):

@@ -686,8 +686,9 @@ class ToolGateProxy:
                 pass
             return None
 
-        # Notifications (no id) -> forward directly.
-        if not has_id:
+        # Notifications (no id) -> forward directly, except tools/call.
+        # A tools/call without an id is still an invocation and must pass policy.
+        if not has_id and method != "tools/call":
             try:
                 self._send_to_upstream(msg)
             except (BrokenPipeError, OSError):
@@ -712,8 +713,12 @@ class ToolGateProxy:
             )
             style = self.engine.policy.block_response
             if decision == "block":
+                if not has_id:
+                    return None
                 return build_block_response(req_id, pre_findings, style=style)
             if decision == "dry_run":
+                if not has_id:
+                    return None
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -746,6 +751,10 @@ class ToolGateProxy:
                 "id": req_id,
                 "error": {"code": -32603, "message": "Upstream MCP server pipe closed"},
             }
+        if not has_id:
+            # A notification expects no response; tracking it would leave a
+            # batch waiting forever for a reply that never comes.
+            return None
         self._pending[req_id] = {
             "kind": kind,
             "tool_name": tool_name,

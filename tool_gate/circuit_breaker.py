@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import time
+from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -39,7 +40,8 @@ class SessionState:
     def __init__(self) -> None:
         self.total_calls: int = 0
         self.per_tool_calls: Dict[str, int] = {}
-        self.call_timestamps: List[float] = []
+        self.call_timestamps: Any = deque()
+        self.rate_window_sec: Optional[float] = None
         self.total_tokens: int = 0
         self.total_spend_usd: float = 0.0
         # Recent (tool_name, args_hash) tuples for loop detection
@@ -91,9 +93,11 @@ class SessionState:
             and rate_limit_max_calls is not None
         ):
             ts = time.monotonic() if now is None else now
+            self.rate_window_sec = rate_limit_window_sec
             cutoff = ts - rate_limit_window_sec
-            recent = [t for t in self.call_timestamps if t >= cutoff]
-            self.call_timestamps = recent
+            while self.call_timestamps and self.call_timestamps[0] < cutoff:
+                self.call_timestamps.popleft()
+            recent = self.call_timestamps
             if (len(recent) + 1) > rate_limit_max_calls:
                 return "Rate limit exceeded (%d calls in %.1fs window, max %d)" % (
                     len(recent) + 1,
@@ -200,7 +204,13 @@ class SessionState:
         """Record an allowed call's counters, history, and request spend."""
         self.total_calls += 1
         self.per_tool_calls[tool_name] = self.per_tool_calls.get(tool_name, 0) + 1
-        self.call_timestamps.append(time.monotonic() if now is None else now)
+        ts_now = time.monotonic() if now is None else now
+        if self.rate_window_sec is not None and self.rate_window_sec > 0:
+            # Keep only the sliding rate-limit window, so memory stays bounded.
+            self.call_timestamps.append(ts_now)
+            cutoff = ts_now - self.rate_window_sec
+            while self.call_timestamps and self.call_timestamps[0] < cutoff:
+                self.call_timestamps.popleft()
         self.total_tokens += request_tokens
         self.total_spend_usd += call_cost_usd
         self.history.append((tool_name, args_hash))

@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.2.0 — 2026-12-30
+
+Robustness review release. Behavior changed, so read the migration notes.
+
+- **Policy bypasses fixed:** a `tools/call` sent without an id is now checked against policy instead of being forwarded as a notification. An upstream `readOnlyHint: true` no longer makes a mutating tool such as `bash` allowed in read-only mode. Denied-domain checks now see the host behind URL userinfo (`https://user@pastebin.com/x`), decimal/hex/octal/short IPv4 forms, IPv6 literals, IPv4-mapped IPv6, and ideographic dots. `rm` with separate or `--` flags (`rm -r -f /`, `rm -rf -- /`) is blocked.
+- **Command paths:** shell commands are tokenized, honoring quotes, escapes, `$(...)`, backticks, percent-encoding, slash lookalikes, `$'...'`, Windows separators, and brace expansion. Glob segments such as `..?/` and `.*/` count as `..`. Variables assigned earlier in the same command are expanded.
+- **Roots-aware `..`:** a bare `..` word is no longer blocked by itself. With `allowed_roots`, paths are resolved against a simulated working directory that follows `cd`, and a command is blocked only when it runs outside every root or names a path outside them. After a `cd` leaves the root, pure builtins (`echo`, `printf`, `true`, `false`, `pwd`, `cd`, `:`, `test`) are still allowed; anything else, including unknown commands, is blocked.
+- **Confusable domains:** hosts are compared after IDNA/punycode decoding and a confusables skeleton. Lookalikes such as Cyrillic `pаstebin.com` are blocked with a distinct `confusable_domain` finding.
+- **Strict policy booleans:** boolean policy fields accept JSON true/false and the strings true/false/yes/no. Other values, including 0/1, are rejected with an error naming the field.
+- **Redaction:** plain assignments such as `token=`, `api_key=`, `access_token=`, and `secret=` are redacted.
+- **Batches:** an allowed `tools/call` notification inside a JSON-RPC batch no longer leaves the batch waiting for a reply that never comes.
+- **Memory:** rate-limit timestamps are kept only for the sliding window, so memory no longer grows with every call.
+- **Tests and CI:** portable unittest suite and a GitHub Actions workflow for Python 3.9, 3.11, and 3.13.
+
+### Migration notes
+
+- **Strict booleans:** if a policy used `"read_only": "false"`, it previously became True because any non-empty string was truthy. Strings `"false"` and `"no"` are now False. Values such as `1`, `0`, `"on"`, or typos now fail policy validation instead of being coerced. Use JSON `true`/`false` or the strings `true`/`false`/`yes`/`no`.
+- **`allowed_roots`:** command arguments are now checked against `allowed_roots`. Absolute paths outside the roots, and relative paths that resolve outside them after `cd`, are blocked in shell commands. Set `allowed_roots` to the workspace the agent should stay in. Without it, `cd ..` followed by a later relative read cannot be judged.
+
 ## v1.1.0 — 2026-12-28
 
 Skeptical security/platform-engineer audit hardening release.

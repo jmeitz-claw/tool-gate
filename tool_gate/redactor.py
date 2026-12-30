@@ -98,6 +98,14 @@ SECRET_PATTERNS: List[Tuple[str, Pattern[str], bool]] = [
         "credential",
     ),
     (
+        "generic_secret_assignment",
+        re.compile(
+            r"(?i)\b((?:[a-z0-9]+[_-])*(?:token|api[_-]?key|apikey|secret|password|passwd|pwd|credentials?)"
+            r"\s*[=:]\s*['\"]?)([^\s'\",;&\[\]{}]{6,})"
+        ),
+        "credential",
+    ),
+    (
         "bearer_token",
         re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{20,})\b"),
         True,

@@ -149,7 +149,7 @@ def _cmd_proxy(args: argparse.Namespace) -> int:
 KNOWN_POLICY_KEYS = frozenset({
     "version", "mode", "block_response", "default_action", "read_only", "dry_run",
     "allow_tools", "deny_tools", "mutating_tool_patterns", "allowed_roots",
-    "block_path_traversal", "denied_arg_patterns", "denied_domains",
+    "block_path_traversal", "denied_arg_patterns", "denied_domains", "scan_launcher_content",
     "max_calls_total", "max_calls_per_tool", "default_max_calls_per_tool",
     "rate_limit_window_sec", "rate_limit_max_calls", "max_spend_usd", "max_tokens",
     "tool_costs_usd", "default_tool_cost_usd", "usd_per_1k_tokens",

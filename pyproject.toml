@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tool-gate-cli"
-version = "1.3.0"
+version = "1.3.1"
 description = "Live runtime stdio MCP proxy, spend/loop circuit breaker, and secret/PII firewall"
 requires-python = ">=3.9"
 license = "MIT"

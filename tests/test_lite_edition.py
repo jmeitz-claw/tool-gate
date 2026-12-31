@@ -31,8 +31,8 @@ class TestLiteEdition(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_version_is_1_3_0(self):
-        self.assertEqual(tool_gate.__version__, "1.3.0")
+    def test_version_is_1_3_1(self):
+        self.assertEqual(tool_gate.__version__, "1.3.1")
 
     def test_init_writes_policy_and_mcp_configs_but_no_ci_template(self):
         code, _, err = run(["init", "--dir", str(self.root)])

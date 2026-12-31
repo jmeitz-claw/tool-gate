@@ -167,3 +167,17 @@ MIT License. You may use, modify, and redistribute ToolGate under the MIT terms 
 
 - **Strict booleans:** boolean policy fields (`read_only`, `dry_run`, `block_path_traversal`, `circuit_breaker.enabled`, `redaction.enabled`, `redaction.redact_pii`, `redaction.annotate`, `tool_list_shield.enabled`) accept JSON `true`/`false` and the strings `true`/`false`/`yes`/`no`. Anything else is rejected with an error naming the field. Previously the string `"false"` was treated as true.
 - **`allowed_roots`:** shell commands are resolved against the first allowed root, following `cd`. Configure `allowed_roots` so `cd ..` followed by a later relative read can be judged. After the working directory leaves the root, only pure builtins (`echo`, `printf`, `true`, `false`, `pwd`, `cd`) may run.
+
+## Command Normalization and Launcher Content (1.3.1)
+
+Rules in `denied_arg_patterns` with `"scope": "command"` are matched against the original argument and against normalized candidate forms:
+
+- **Unquoted shell form:** quotes and backslash escapes are removed, so `'g''i''t' push`, `"g"it push` and `g\it push` are checked as `git push`. Code passed to `sh -c`, `eval`, `$(...)`, backticks and here-documents is normalized too.
+- **Git without global options:** options between `git` and its subcommand (`-C`, `-c`, `--git-dir`, `--work-tree`, `--no-pager`, `-P`, ...) are removed, so `git -C . push` is checked as `git push`. Shell commands configured through `git -c alias.x='!...'`, `core.pager`, `core.fsmonitor` and similar keys are checked as commands.
+- **Joined literals:** string literals inside list, tuple or array literals, and literals joined with `+`, are joined with spaces, so `python3 -c "subprocess.check_call(['git', 'push'])"` is checked as `git push`.
+
+The original text is always checked as well, so normalization can only add blocks.
+
+**Launcher content.** By default, when a write or edit targets a file that a later command may execute, command-scope patterns are also applied to the written content. Launcher paths include `.git/hooks/*`, `.husky/*`, `package.json`, `Makefile`, `conftest.py`, `test_*.py`, `*_test.py`, shell scripts (`*.sh`, `*.bash`, ...), `setup.py`, `tox.ini`, and `pyproject.toml`. CI workflow files such as `.github/workflows/*` are not launcher paths, because CI runs them rather than a later agent command and they often contain install lines such as `curl ... | sh`; rules meant for workflows should use `"scope": "any"`, which already checks every argument. Documentation such as `README.md` is not a launcher path, so writing instructions that mention a denied command there is still allowed. To turn this off, set `"scan_launcher_content": false` in the policy (or in an agent profile).
+
+**Limits.** A denied command assembled only at runtime (variables built piecewise, base64-decoded scripts) is not reconstructed. Content written to a launcher path is checked even if the file is never run, so a test file that only mentions the denied command is blocked; set `"scan_launcher_content": false` if that matters. Launcher detection is by path. Wrapper options that take a separate argument, such as `sudo -u me`, are not skipped when looking for the git command word.

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Pattern, Tuple
 
 from tool_gate import RULES
+from tool_gate.cmdnorm import command_candidate_forms
 
 DEFAULT_MUTATING_PATTERNS: List[str] = [
     "write_*",
@@ -78,6 +79,8 @@ DEFAULT_DENIED_ARG_PATTERNS: List[Dict[str, str]] = [
 COMMAND_LIKE_KEYS = frozenset({"command", "cmd", "script", "shell", "bash", "exec", "args", "argv"})
 SQL_LIKE_KEYS = frozenset({"query", "sql", "statement", "command", "cmd"})
 DOC_CONTENT_KEYS = frozenset({"content", "contents", "new_string", "old_string", "diff", "patch", "text", "body"})
+# Extra replacement-text keys honored only for launcher-content scanning (bypass #4).
+LAUNCHER_CONTENT_KEYS = DOC_CONTENT_KEYS | frozenset({"new_str", "old_str", "replacement", "new_content", "new_text", "insert_text"})
 
 PATH_LIKE_KEYS = frozenset({
     "path",
@@ -174,6 +177,7 @@ class PolicyConfig:
         default_factory=lambda: copy.deepcopy(DEFAULT_DENIED_ARG_PATTERNS)
     )
     denied_domains: List[str] = field(default_factory=list)
+    scan_launcher_content: bool = True
     max_calls_total: Optional[int] = None
     max_calls_per_tool: Dict[str, int] = field(default_factory=dict)
     default_max_calls_per_tool: Optional[int] = None
@@ -243,6 +247,7 @@ class PolicyConfig:
             "block_path_traversal": self.block_path_traversal,
             "denied_arg_patterns": copy.deepcopy(self.denied_arg_patterns),
             "denied_domains": list(self.denied_domains),
+            "scan_launcher_content": self.scan_launcher_content,
             "max_calls_total": self.max_calls_total,
             "max_calls_per_tool": dict(self.max_calls_per_tool),
             "default_max_calls_per_tool": self.default_max_calls_per_tool,
@@ -372,6 +377,7 @@ def parse_policy_dict(raw: Dict[str, Any]) -> PolicyConfig:
         block_path_traversal=_strict_bool(raw, "block_path_traversal", True),
         denied_arg_patterns=list(arg_patterns),
         denied_domains=[str(x).lower().lstrip(".") for x in raw.get("denied_domains", [])],
+        scan_launcher_content=_strict_bool(raw, "scan_launcher_content", True),
         max_calls_total=(
             int(raw["max_calls_total"]) if raw.get("max_calls_total") is not None else None
         ),
@@ -906,6 +912,76 @@ def _confusable_domain(host: str, denied_domains: List[str]) -> Optional[str]:
     return None
 
 
+
+# Files that a later, otherwise-allowed command may execute: git/husky hooks,
+# package scripts, make/task runners, test files and test config, shell scripts,
+# Python packaging/build files, and CI workflow definitions.
+_LAUNCHER_BASENAMES = frozenset({
+    "package.json", "composer.json", "makefile", "gnumakefile", "makefile.am", "makefile.in",
+    "conftest.py", "setup.py", "setup.cfg", "tox.ini", "noxfile.py", "pyproject.toml",
+    "pipfile", "rakefile", "gemfile", "justfile", "taskfile.yml", "taskfile.yaml",
+    "vagrantfile",
+    ".pre-commit-config.yaml", ".pre-commit-config.yml", "dockerfile", "procfile",
+    "gruntfile.js", "gulpfile.js", "deno.json", "cargo.toml", "build.gradle", "build.gradle.kts",
+    "pom.xml", "cmakelists.txt", "meson.build", "build.xml", "sconstruct",
+})
+_LAUNCHER_SUFFIXES = (
+    ".sh", ".bash", ".zsh", ".ksh", ".fish", ".ps1", ".bat", ".cmd", ".mk",
+)
+_LAUNCHER_DIR_MARKERS = (
+    ".git/hooks/", ".husky/", ".githooks/", "git-hooks/",
+)
+# CI workflow files (.github/workflows/*, Jenkinsfile, ...) are deliberately not
+# launcher paths: CI services run them, not a later agent command, and they often
+# contain install one-liners such as "curl ... | sh". Rules meant for workflows
+# should use scope "any", which already inspects every argument including paths.
+_GIT_HOOK_NAMES = frozenset({
+    "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-push",
+    "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-applypatch",
+    "applypatch-msg", "post-applypatch", "pre-receive", "update", "post-receive",
+    "post-update", "push-to-checkout", "pre-auto-gc", "post-checkout",
+})
+_TEST_FILE_RE: Pattern[str] = re.compile(
+    r"^(?:test_.+|.+_test|.+\.test|.+\.spec)\.(?:py|js|ts|mjs|cjs|jsx|tsx|rb|sh)$"
+)
+
+
+def is_launcher_path(path_str: str) -> bool:
+    """True when a written file is likely to be executed later by an allowed command."""
+    if not path_str or len(path_str) > 4096:
+        return False
+    norm = path_str.strip().replace("\\", "/")
+    if norm.startswith("file://"):
+        norm = norm[7:]
+    while norm.startswith("./"):
+        norm = norm[2:]
+    low = norm.lower().rstrip("/")
+    if not low:
+        return False
+    padded = "/" + low
+    if any(("/" + marker) in padded for marker in _LAUNCHER_DIR_MARKERS):
+        return True
+    base = low.rsplit("/", 1)[-1]
+    if base in _LAUNCHER_BASENAMES:
+        return True
+    if base.endswith(_LAUNCHER_SUFFIXES):
+        return True
+    if base in _GIT_HOOK_NAMES and "/" in low and "hook" in low:
+        return True
+    if _TEST_FILE_RE.match(base):
+        return True
+    return False
+
+
+def _dict_launcher_target(obj: Dict[str, Any]) -> bool:
+    for k, v in obj.items():
+        if isinstance(v, str) and _is_path_key(str(k)) and is_launcher_path(v):
+            return True
+        if isinstance(v, list) and _is_path_key(str(k)):
+            if any(isinstance(x, str) and is_launcher_path(x) for x in v):
+                return True
+    return False
+
 def check_arguments(
     policy: PolicyConfig,
     tool_name: str,
@@ -921,12 +997,29 @@ def check_arguments(
     is_exec_tool = any(tok in tool_lower for tok in ("bash", "shell", "exec", "run", "cmd", "terminal"))
     is_sql_tool = any(tok in tool_lower for tok in ("sql", "db", "query", "postgres", "mysql", "sqlite"))
 
+    launcher_scan = {"on": False}
+
+    def _doc_content_suppressed(key_lower: str) -> bool:
+        if key_lower not in DOC_CONTENT_KEYS or is_exec_tool or is_sql_tool:
+            return False
+        # Content written to a file that a later command may execute (hooks,
+        # package scripts, Makefiles, test files, ...) is scanned like a command.
+        if launcher_scan["on"] and policy.scan_launcher_content:
+            return False
+        return True
+
     def _scope_applies(scope: str, key_lower: str) -> bool:
         if scope == "any":
             return True
-        if key_lower in DOC_CONTENT_KEYS and not is_exec_tool and not is_sql_tool:
+        if _doc_content_suppressed(key_lower):
             return False
         if scope == "command":
+            if (
+                launcher_scan["on"]
+                and policy.scan_launcher_content
+                and key_lower in LAUNCHER_CONTENT_KEYS
+            ):
+                return True
             return is_exec_tool or (key_lower in COMMAND_LIKE_KEYS)
         if scope == "sql":
             return is_sql_tool or is_exec_tool or (key_lower in SQL_LIKE_KEYS)
@@ -935,10 +1028,20 @@ def check_arguments(
     def _check_string(obj: str, key_name: str, key_lower: str) -> None:
         variants = decoded_variants(obj)
         scan_variants = [_IFS_RE.sub(" ", v) for v in variants]
+        command_variants: Optional[List[str]] = None
         for pat_name, rx, msg, scope in policy._compiled_arg_patterns:
             if not _scope_applies(scope, key_lower):
                 continue
-            if any(rx.search(v) for v in scan_variants):
+            candidates = scan_variants
+            if scope == "command":
+                # Also match normalized spellings: shell quote removal, git
+                # global options removed, interpreter list/concat literals joined.
+                if command_variants is None:
+                    command_variants = list(scan_variants)
+                    for v in scan_variants:
+                        command_variants.extend(command_candidate_forms(v))
+                candidates = command_variants
+            if any(rx.search(v) for v in candidates):
                 findings.append(
                     Finding(
                         rule_id="TG003",
@@ -1042,9 +1145,10 @@ def check_arguments(
                     if hit:
                         break
 
-    def _walk(obj: Any, key_name: str = "", depth: int = 0) -> None:
+    def _walk(obj: Any, key_name: str = "", depth: int = 0, launcher: bool = False) -> None:
         if isinstance(obj, str):
             key_lower = _normalize_key(key_name)
+            launcher_scan["on"] = launcher
             _check_string(obj, key_name, key_lower)
             stripped = obj.strip()
             if (
@@ -1059,31 +1163,34 @@ def check_arguments(
                 if isinstance(nested, (dict, list)):
                     # Keep doc-content scoping for JSON documents written as file content.
                     if key_lower in DOC_CONTENT_KEYS and not is_exec_tool and not is_sql_tool:
-                        _walk_doc(nested, key_name, depth + 1)
+                        _walk_doc(nested, key_name, depth + 1, launcher)
                     else:
-                        _walk(nested, key_name=key_name, depth=depth + 1)
+                        _walk(nested, key_name=key_name, depth=depth + 1, launcher=launcher)
         elif isinstance(obj, list):
             if obj and all(isinstance(x, str) for x in obj):
                 key_lower = _normalize_key(key_name)
                 if is_exec_tool or key_lower in COMMAND_LIKE_KEYS or key_lower in SQL_LIKE_KEYS:
+                    launcher_scan["on"] = launcher
                     _check_string(" ".join(obj), key_name, key_lower)
             for item in obj:
-                _walk(item, key_name=key_name, depth=depth)
+                _walk(item, key_name=key_name, depth=depth, launcher=launcher)
         elif isinstance(obj, dict):
+            here = launcher or _dict_launcher_target(obj)
             for k, v in obj.items():
-                _walk(v, key_name=str(k), depth=depth)
+                _walk(v, key_name=str(k), depth=depth, launcher=here)
 
-    def _walk_doc(obj: Any, key_name: str, depth: int) -> None:
+    def _walk_doc(obj: Any, key_name: str, depth: int, launcher: bool = False) -> None:
         # Inside document content: only scan strings with the doc key so command/sql
         # scopes stay suppressed, but still descend into nested JSON.
         if isinstance(obj, str):
+            launcher_scan["on"] = launcher
             _check_string(obj, key_name, _normalize_key(key_name))
         elif isinstance(obj, list):
             for item in obj:
-                _walk_doc(item, key_name, depth + 1)
+                _walk_doc(item, key_name, depth + 1, launcher)
         elif isinstance(obj, dict):
             for v in obj.values():
-                _walk_doc(v, key_name, depth + 1)
+                _walk_doc(v, key_name, depth + 1, launcher)
 
     _walk(arguments)
     return findings

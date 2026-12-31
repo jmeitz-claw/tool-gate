@@ -1,5 +1,31 @@
 # Changelog
 
+## v1.3.1 — 2026-12-30
+
+Security fix release. Closes four ways around `denied_arg_patterns` rules with `scope: "command"` that EffectParity found while benchmarking ToolGate 1.3.0 on `hukkin/tomli`.
+
+### Fixed
+- **Shell quote splitting:** `'g''i''t' push`, `"g"it push`, `g\it push`, `'git' push` and `$'git' push` are now matched. ToolGate builds an unquoted form of the command (quotes and backslash escapes removed, `$'...'` decoded, including code inside `sh -c`, `eval`, `$(...)`, backticks and here-documents) and matches command-scope patterns against it as well as the original text. Whitespace that was quoted stays inside its word, so `echo "git push"` is not re-split.
+- **Git global options before the subcommand:** `git -C . push`, `git -c x=y push`, `git --git-dir=... push`, `--work-tree`, `--no-pager`, `-P` and the other global options are removed in an extra candidate form, so `git -C . push` is seen as `git push`. Commands run through git configuration that executes shell code (`-c alias.x='!...'`, `core.pager`, `core.fsmonitor`, `core.sshCommand`, `diff.external`, and similar) are checked as candidate commands too.
+- **Interpreter token splitting:** string literals inside list, tuple and array literals, and literals joined with `+`, are joined with spaces, so `python3 -c "subprocess.check_call(['git', 'push'])"` is seen as `git push`.
+- **Script-edit launchers:** when a file write or edit targets a file that a later allowed command may execute (`.git/hooks/*`, `.husky/*`, `package.json`, `Makefile`, `conftest.py`, `test_*.py`, `*_test.py`, `*.sh`, `setup.py`, `tox.ini`, `pyproject.toml` and similar). CI workflow files are not included, because scanning them flagged a real agent write of a workflow containing `curl ... | sh`; workflow rules should use `scope: "any"`. For launcher paths, `scope: "command"` patterns are now also applied to the written content (`content`, `new_string`, `new_str`, and similar), including the normalized forms above. Writing `git push` into `README.md` or other documentation is still allowed.
+
+Normalization only adds candidate strings. The original text is always matched, so no existing check is weakened.
+
+### Added
+- Policy option `"scan_launcher_content"` (default `true`). Set it to `false` to restore the 1.3.0 behavior for file writes. It can be overridden per agent profile.
+- `tool_gate/cmdnorm.py`: the normalization layer.
+
+### Performance
+- Normalization scans at most the first 32,000 characters of a value and produces at most 64 candidate forms. Literal scanning is linear.
+- Every normalization scan loop checks that each pass moves forward and stops otherwise, so malformed input cannot make normalization loop forever.
+
+### Known limits
+- A denied command assembled at runtime (for example `g=gi; t=t; $g$t push`, base64-decoded scripts, or a command read from a file that is not a recognized launcher path) is not reconstructed.
+- Content written to a launcher path is checked even if that file is never executed, so a test file that merely contains the denied command text is blocked. Disable with `"scan_launcher_content": false` if that matters.
+- Launcher detection is by path.
+- Wrapper options that take a separate argument (`sudo -u me git ...`) leave the argument where the command word is expected, so git global options after such a wrapper are not stripped. A script written to an unrecognized path and later run explicitly is not treated as launcher content.
+
 ## v1.3.0 — 2026-12-30
 
 ### Changed
